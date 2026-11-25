@@ -64,14 +64,26 @@ async def send_notification(
     if settings.sms_enabled and settings.sms_gateway_api_key and phone_number:
         try:
             clean_phone = "".join(filter(str.isdigit, phone_number))[-10:]
-            payload_data = {
-                "route": "dlt",
-                "sender_id": settings.sms_sender_id,
-                "message": tmpl["template_id"],
-                "variables_values": "|".join(str(v) for v in variables.values()),
-                "flash": 0,
-                "numbers": clean_phone,
-            }
+            
+            # If DLT entity is configured use DLT route; otherwise use Fast2SMS Quick route (route: "q")
+            if settings.sms_entity_id:
+                payload_data = {
+                    "route": "dlt",
+                    "sender_id": settings.sms_sender_id,
+                    "message": tmpl["template_id"],
+                    "variables_values": "|".join(str(v) for v in variables.values()),
+                    "flash": 0,
+                    "numbers": clean_phone,
+                }
+            else:
+                payload_data = {
+                    "route": "q",
+                    "message": message_body,
+                    "language": "english",
+                    "flash": 0,
+                    "numbers": clean_phone,
+                }
+
             req = urllib.request.Request(
                 settings.sms_gateway_url,
                 data=json.dumps(payload_data).encode("utf-8"),
@@ -81,20 +93,26 @@ async def send_notification(
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=5) as response:
+            with urllib.request.urlopen(req, timeout=8) as response:
                 resp_json = json.loads(response.read().decode())
                 provider_id = resp_json.get("request_id", provider_id)
                 dispatch_status = "sent"
+                print(f"[SMS Gateway] Dispatched to {clean_phone}: {resp_json}")
         except Exception as exc:
             dispatch_status = "failed"
             error_detail = str(exc)
             print(f"[SMS Dispatch Error] {exc}")
+    elif phone_number:
+        clean_phone = "".join(filter(str.isdigit, phone_number))[-10:]
+        print(f"[SMS Simulation] Sent to +91-{clean_phone}: {message_body}")
 
     doc = {
         "recipient_user_id": str(recipient_user_id),
+        "recipient_phone": phone_number,
         "phone_number": phone_number,
         "template_name": template_name,
         "template_id": tmpl["template_id"],
+        "message_text": message_body,
         "message_body": message_body,
         "status": dispatch_status,
         "provider_message_id": provider_id,

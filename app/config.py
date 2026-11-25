@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     admin_password: str = "Prajwal784"
 
     frontend_origin: str = "http://127.0.0.1:5500"
+    app_url: str = ""
+    render_external_url: str = ""
+    keep_alive_enabled: bool = True
 
     # Indian DLT SMS Gateway Configuration
     sms_enabled: bool = False

@@ -725,15 +725,29 @@ async def reconcile_kitty_balance(
 @router.post("/reminders")
 async def trigger_contribution_reminders(
     group_code: str,
-    month_index: int = 1,
+    month_index: int | None = None,
     admin=Depends(require_admin),
 ):
     """
-    Sends DLT SMS reminders to all members whose contribution for `month_index` is pending.
+    Sends automated SMS reminders to all members whose contribution is pending.
+    Defaults to the current active month cycle if month_index is omitted.
     """
+    if admin.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Administrator access required")
     db = get_database()
     group = await _get_member_group(db, group_code, admin)
     group_id_str = str(group["_id"])
+
+    # Determine target month
+    if not month_index or month_index < 1:
+        start = group.get("start_date")
+        now = datetime.now(timezone.utc)
+        if isinstance(start, str):
+            try: start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+            except Exception: start = now
+        elif not isinstance(start, (datetime, date)):
+            start = now
+        month_index = max(1, min(group.get("duration_months", 12), (now.year - start.year) * 12 + now.month - start.month + 1))
 
     pending_cursor = db.contributions.find({
         "group_id": group_id_str,
@@ -742,10 +756,18 @@ async def trigger_contribution_reminders(
     })
 
     dispatched = 0
+    members_notified = []
     async for c in pending_cursor:
         member = await db.users.find_one({"_id": ObjectId(c["user_id"])})
         if member and member.get("phone"):
-            due_str = c["due_date"].strftime("%d-%b") if c.get("due_date") else "10th"
+            due_val = c.get("due_date")
+            if hasattr(due_val, "strftime"):
+                due_str = due_val.strftime("%d-%b")
+            elif isinstance(due_val, str) and len(due_val) >= 10:
+                due_str = due_val[:10]
+            else:
+                due_str = "10th"
+
             await send_notification(
                 db=db,
                 recipient_user_id=c["user_id"],
@@ -753,12 +775,19 @@ async def trigger_contribution_reminders(
                 template_name="EDT_REMINDER_01",
                 variables={
                     "member_name": member.get("name", "Member"),
-                    "amount": c["amount_due"],
+                    "amount": c.get("amount_due", 2000),
                     "month_cycle": c.get("cycle_month", f"Month {month_index}"),
                     "due_date": due_str,
-                    "custodian_vpa": group.get("custody_holder_name", "custodian@upi"),
+                    "custodian_vpa": group.get("custody_holder_name", "Prajwal"),
                 },
             )
             dispatched += 1
+            members_notified.append(member.get("name", "Member"))
 
-    return {"message": f"Reminders dispatched to {dispatched} members", "count": dispatched}
+    names_str = ", ".join(members_notified) if members_notified else "no members with phone numbers"
+    return {
+        "message": f"Reminders dispatched to {dispatched} member(s) ({names_str}) for Month {month_index}",
+        "count": dispatched,
+        "dispatched": dispatched,
+        "month_index": month_index,
+    }

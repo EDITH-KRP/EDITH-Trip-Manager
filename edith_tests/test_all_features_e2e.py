@@ -11,11 +11,12 @@ os.environ["SUPABASE_DB_URL"] = ""
 
 import asyncio
 from datetime import datetime, date, timezone
-from app.main import app, lifespan
+from app.main import app, lifespan, health
 from app.database import get_database, ObjectId
 from app.schemas import (
     LoginRequest,
     PasswordChange,
+    PhoneUpdateRequest,
     AdminCollectPayment,
     ContributionSubmit,
     ContributionReject,
@@ -27,7 +28,8 @@ from app.schemas import (
     TripPlanUpdate,
     TripStop,
 )
-from app.routes.auth import login, change_password
+from app.routes.auth import login, change_password, update_phone
+from app.routes.admin import admin_list_audit_logs, admin_update_member_phone
 from app.routes.groups import group_summary, update_trip_plan, list_group_members
 from app.routes.kitty import (
     get_kitty_summary,
@@ -40,6 +42,7 @@ from app.routes.kitty import (
     create_kitty_disbursement,
     list_kitty_transactions,
     reconcile_kitty_balance,
+    trigger_contribution_reminders,
 )
 from app.routes.expenses import (
     add_expense,
@@ -796,6 +799,47 @@ async def run_all_feature_tests():
         # Admin accesses audit logs successfully
         admin_logs = await admin_list_audit_logs(limit=100, admin=prajwal_admin)
         runner.check(admin_logs["count"] >= 10, "Admin accesses full audit logs", f"{admin_logs['count']} entries tracked")
+
+        # =====================================================================
+        # FEATURE 8: 24/7 KEEP-ALIVE & AUTOMATED SMS DISPATCH
+        # =====================================================================
+        runner.section("8. 24/7 Keep-Alive & Automated SMS Reminders")
+
+        # 1. Health check queries database
+        h_res = await health()
+        runner.check(h_res["status"] == "healthy", "Health endpoint status is healthy", h_res["status"])
+        runner.check(h_res["database_connected"] is True, "Health check actively queried database (Supabase keep-alive verified)")
+
+        # 2. Member phone update
+        ph_res = await update_phone(PhoneUpdateRequest(phone="9876543210"), user=parichay_member)
+        runner.check(ph_res["phone"] == "+919876543210", "Parichay updates mobile number for SMS alerts", ph_res["phone"])
+
+        # 3. Invalid phone number rejection (less than 10 digits)
+        try:
+            await update_phone(PhoneUpdateRequest(phone="12345abcde"), user=parichay_member)
+            runner.check(False, "Invalid short phone must be rejected")
+        except HTTPException as e:
+            runner.check(e.status_code == 422, "Invalid mobile number rejected with 422 (must be 10 digits)")
+
+        # 4. Admin updates member phone
+        adm_ph = await admin_update_member_phone(str(srujan_member["_id"]), PhoneUpdateRequest(phone="9876511111"), admin=prajwal_admin)
+        runner.check(adm_ph["phone"] == "+919876511111", "Admin sets Srujan's mobile number for SMS alerts", adm_ph["phone"])
+
+        # 5. Regular member blocked from triggering group reminders
+        try:
+            await trigger_contribution_reminders("EDITH-TRIP-01", admin=parichay_member)
+            runner.check(False, "Regular member must not trigger reminders")
+        except HTTPException as e:
+            runner.check(e.status_code == 403, "Reminder trigger blocked for regular member (403 Forbidden)")
+
+        # 6. Admin triggers contribution reminders for Month 2 (where Parichay & Srujan are pending)
+        rem_res = await trigger_contribution_reminders("EDITH-TRIP-01", month_index=2, admin=prajwal_admin)
+        runner.check("dispatched" in rem_res["message"].lower(), "Admin triggers automated SMS reminders for Month 2", rem_res["message"])
+        runner.check(rem_res["dispatched"] >= 1, "At least 1 reminder SMS dispatched to pending members", f"{rem_res['dispatched']} sent")
+
+        # 7. Check notification log
+        notifs = await db.notifications.find({}).to_list()
+        runner.check(len(notifs) >= 1, "Automated SMS notification logged in notifications table", f"{len(notifs)} logged")
 
     print(f"\n{'='*75}")
     print(f"🎉 FINAL TEST RESULTS: {runner.passed} PASSED | {runner.failed} FAILED")

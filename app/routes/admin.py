@@ -1,8 +1,8 @@
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status
-from app.database import get_database, DuplicateKeyError
+from app.database import get_database, ObjectId, DuplicateKeyError
 from app.dependencies import require_admin
-from app.schemas import MemberCreate, MemberResponse
+from app.schemas import MemberCreate, MemberResponse, PhoneUpdateRequest
 from app.security import hash_password
 from app.services.audit import record_audit_log
 
@@ -68,6 +68,20 @@ async def admin_list_members(admin=Depends(require_admin)):
             "is_active": user.get("is_active", False),
         })
     return {"members": members, "count": len(members)}
+
+
+@router.put("/members/{user_id}/phone")
+async def admin_update_member_phone(user_id: str, payload: PhoneUpdateRequest, admin=Depends(require_admin)):
+    if admin.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Administrator access required")
+    clean = "".join(filter(str.isdigit, payload.phone))[-10:]
+    if len(clean) != 10:
+        raise HTTPException(status_code=422, detail="Phone number must contain a valid 10-digit mobile number")
+    formatted = f"+91{clean}"
+    db = get_database()
+    query_id = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
+    await db.users.update_one({"_id": query_id}, {"$set": {"phone": formatted}})
+    return {"message": "Member phone number updated", "phone": formatted}
 
 
 @router.get("/audit-logs")

@@ -96,6 +96,7 @@ function loginSuccess(data) {
   $("admin-collect-btn")?.classList.toggle("hidden", !isAdmin);
   $("open-disbursement-modal")?.classList.toggle("hidden", !isAdmin);
   $("toggle-all-contributions-btn")?.classList.toggle("hidden", !isAdmin);
+  $("send-sms-reminders-btn")?.classList.toggle("hidden", !isAdmin);
   $("audit-btn")?.classList.toggle("hidden", !isAdmin);
 
   loadApp();
@@ -842,6 +843,7 @@ async function openAuditDialog() {
 /* ==================== SECURITY & PASSWORD CHANGE ==================== */
 
 function openPasswordModal() {
+  $("pwd-phone").value = state.user?.phone ? state.user.phone.replace("+91", "") : "";
   $("pwd-current").value = "";
   $("pwd-new").value = "";
   $("pwd-confirm").value = "";
@@ -856,6 +858,43 @@ function openPasswordModal() {
     label.textContent = state.user?.name ? `Signed in as ${state.user.name} (${state.user.email || ""})` : "Signed in";
   }
   $("password-dialog").showModal();
+}
+
+async function savePhoneNumber() {
+  const phone = $("pwd-phone").value.trim();
+  if (!phone) {
+    toast("Please enter a 10-digit mobile number.");
+    return;
+  }
+  try {
+    const res = await api("/auth/phone", {
+      method: "PUT",
+      body: JSON.stringify({ phone }),
+    });
+    if (state.user) {
+      state.user.phone = res.phone;
+      sessionStorage.setItem("edith_user", JSON.stringify(state.user));
+    }
+    toast("Mobile number saved for automated SMS!");
+  } catch (e) {
+    toast(e.message || "Failed to save phone number");
+  }
+}
+
+async function triggerSmsReminders() {
+  const btn = $("send-sms-reminders-btn");
+  if (btn) btn.disabled = true;
+  try {
+    toast("Dispatching automated SMS reminders...");
+    const res = await api(`/groups/${encodeURIComponent(state.groupCode)}/kitty/reminders`, {
+      method: "POST",
+    });
+    toast(res.message || "SMS Reminders dispatched successfully!");
+  } catch (e) {
+    toast(e.message || "Failed to dispatch reminders");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function submitChangePassword(ev) {
@@ -964,12 +1003,14 @@ $("edit-trip-btn")?.addEventListener("click", openTripDialog);
 $("add-stop-btn")?.addEventListener("click", () => addStopInputRow());
 $("trip-form")?.addEventListener("submit", submitTripPlan);
 
-// Password Change
+// Password Change & Mobile Profile
 $("open-password-btn")?.addEventListener("click", openPasswordModal);
 $("sidebar-password-btn")?.addEventListener("click", openPasswordModal);
 $("quick-action-password")?.addEventListener("click", openPasswordModal);
 $("sidebar-profile-card")?.addEventListener("click", openPasswordModal);
 $("password-form")?.addEventListener("submit", submitChangePassword);
+$("save-phone-btn")?.addEventListener("click", savePhoneNumber);
+$("send-sms-reminders-btn")?.addEventListener("click", triggerSmsReminders);
 $("pwd-toggle-visibility")?.addEventListener("change", (e) => {
   const t = e.target.checked ? "text" : "password";
   $("pwd-current").type = t;

@@ -262,13 +262,15 @@ async def list_group_members(group_code: str, user=Depends(get_current_user)):
     async for item in cursor:
         person = await db.users.find_one(
             {"_id": ObjectId(item["user_id"])},
-            {"name": 1, "role": 1},
+            {"name": 1, "role": 1, "phone": 1, "email": 1},
         )
         if person:
             members.append({
                 "id": str(person["_id"]),
                 "name": person.get("name", "Member"),
                 "role": person.get("role", "member"),
+                "email": person.get("email", ""),
+                "phone": person.get("phone"),
             })
     return {"members": members, "count": len(members)}
 

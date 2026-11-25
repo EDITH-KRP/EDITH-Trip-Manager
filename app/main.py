@@ -1,16 +1,20 @@
 from pathlib import Path
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, date, timezone
+import asyncio
+import os
+import urllib.request
 from fastapi import FastAPI, Request, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.database import connect_to_db, close_db_connection, get_database
+from app.database import connect_to_db, close_db_connection, get_database, ObjectId
 from app.security import hash_password
 from app.routes import auth, admin, groups, expenses, kitty, notifications
 from app.routes.kitty import ensure_group_contributions
+from app.services.notifications import send_notification
 
 
 @asynccontextmanager
@@ -104,8 +108,103 @@ async def lifespan(app: FastAPI):
     # Ensure 12-month savings kitty schedules exist for all 4 members
     await ensure_group_contributions(db, group)
 
+    # Start background keep-alive and automated reminder workers
+    bg_tasks = []
+    if settings.keep_alive_enabled:
+        bg_tasks.append(asyncio.create_task(keep_alive_worker()))
+    bg_tasks.append(asyncio.create_task(automated_reminder_worker()))
+
     yield
+
+    for task in bg_tasks:
+        task.cancel()
+    if bg_tasks:
+        await asyncio.gather(*bg_tasks, return_exceptions=True)
     await close_db_connection()
+
+
+async def keep_alive_worker():
+    """
+    Background worker that runs every 10 minutes to keep Supabase and Render 100% active.
+    Touches PostgreSQL database to prevent inactivity pausing, and self-pings the public URL.
+    """
+    while True:
+        try:
+            await asyncio.sleep(600)
+            db = get_database()
+            # Active database ping to keep Supabase active
+            await db.users.find_one({})
+
+            # Self-ping public URL if hosted on Render or cloud
+            app_url = (
+                settings.render_external_url
+                or settings.app_url
+                or os.getenv("RENDER_EXTERNAL_URL")
+                or os.getenv("APP_URL")
+            )
+            if app_url:
+                target_url = f"{app_url.rstrip('/')}/health"
+                req = urllib.request.Request(target_url, headers={"User-Agent": "EDITH-KeepAlive/2.0"})
+                with urllib.request.urlopen(req, timeout=10):
+                    pass
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+
+
+async def automated_reminder_worker():
+    """
+    Background worker that runs every 24 hours to automatically send contribution reminders
+    to members with pending savings for the current active month.
+    """
+    while True:
+        try:
+            await asyncio.sleep(86400)
+            db = get_database()
+            groups_cursor = db.groups.find({"is_active": True})
+            async for grp in groups_cursor:
+                start = grp.get("start_date")
+                now = datetime.now(timezone.utc)
+                if isinstance(start, str):
+                    try: start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+                    except Exception: start = now
+                elif not isinstance(start, (datetime, date)):
+                    start = now
+                month_index = max(1, min(grp.get("duration_months", 12), (now.year - start.year) * 12 + now.month - start.month + 1))
+
+                pending_cursor = db.contributions.find({
+                    "group_id": str(grp["_id"]),
+                    "month_index": month_index,
+                    "status": {"$in": ["pending", "rejected"]},
+                })
+                async for c in pending_cursor:
+                    user = await db.users.find_one({"_id": ObjectId(c["user_id"])})
+                    if user and user.get("phone"):
+                        due_val = c.get("due_date")
+                        if hasattr(due_val, "strftime"):
+                            due_str = due_val.strftime("%d-%b")
+                        elif isinstance(due_val, str) and len(due_val) >= 10:
+                            due_str = due_val[:10]
+                        else:
+                            due_str = "10th"
+                        await send_notification(
+                            db=db,
+                            recipient_user_id=c["user_id"],
+                            phone_number=user.get("phone"),
+                            template_name="EDT_REMINDER_01",
+                            variables={
+                                "member_name": user.get("name", "Member"),
+                                "amount": c.get("amount_due", 2000),
+                                "month_cycle": c.get("cycle_month", f"Month {month_index}"),
+                                "due_date": due_str,
+                                "custodian_vpa": grp.get("custody_holder_name", "Prajwal"),
+                            },
+                        )
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
 
 
 app = FastAPI(
@@ -164,10 +263,19 @@ if frontend_dir.exists():
 @app.get("/health")
 @app.get("/api/v1/health")
 async def health():
+    db = get_database()
+    db_ok = True
+    try:
+        # Actively queries database to keep Supabase connection and compute active
+        await db.users.find_one({})
+    except Exception:
+        db_ok = False
+
     return {
-        "status": "healthy",
+        "status": "healthy" if db_ok else "degraded",
         "service": settings.app_name,
-        "database": "supabase_postgresql" if get_database().is_supabase else "local_sqlite",
+        "database": "supabase_postgresql" if db.is_supabase else "local_sqlite",
+        "database_connected": db_ok,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 

@@ -60,6 +60,10 @@ class PasswordChange(BaseModel):
     new_password: str = Field(min_length=6, max_length=128)
 
 
+class PhoneUpdateRequest(BaseModel):
+    phone: str = Field(min_length=10, max_length=20)
+
+
 class ExpenseSplitInput(BaseModel):
     user_id: str
     share_amount: int | None = Field(default=None, ge=0)

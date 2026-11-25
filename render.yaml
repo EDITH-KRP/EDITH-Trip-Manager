@@ -19,4 +19,12 @@ services:
         value: prajwal@edith.travel
       - key: ADMIN_PASSWORD
         value: Prajwal784
+      - key: APP_URL
+        value: https://edith-trip-manager.onrender.com
+      - key: KEEP_ALIVE_ENABLED
+        value: "true"
+      - key: SMS_ENABLED
+        value: "false"
+      - key: SMS_GATEWAY_API_KEY
+        sync: false
 

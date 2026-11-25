@@ -78,7 +78,7 @@
             <small id="user-role">Administrator</small>
           </div>
         </div>
-        <button id="sidebar-password-btn" type="button" class="secondary-btn btn-sm" style="width:100%;margin-bottom:8px;font-size:12px;">Change Password</button>
+        <button id="sidebar-password-btn" type="button" class="secondary-btn btn-sm" style="width:100%;margin-bottom:8px;font-size:12px;">Account &amp; Security</button>
         <button id="logout-btn" class="logout-btn" title="Sign out">↪ Sign out</button>
       </div>
     </aside>
@@ -96,7 +96,7 @@
         </div>
         <div class="topbar-actions">
           <button id="audit-btn" class="secondary-btn hidden" title="View Audit Trail">Audit Log</button>
-          <button id="open-password-btn" class="secondary-btn btn-sm" title="Change Password">Password</button>
+          <button id="open-password-btn" class="secondary-btn btn-sm" title="Account &amp; Security">Account</button>
           <button id="refresh-btn" class="icon-btn" title="Refresh">↻</button>
           <button id="mobile-logout-btn" class="icon-btn mobile-only-btn" title="Sign out">↪</button>
         </div>
@@ -227,6 +227,7 @@
             <p class="muted">Monthly savings contributions from all 4 members (₹2,000/month each).</p>
           </div>
           <div class="section-actions">
+            <button id="send-sms-reminders-btn" class="secondary-btn hidden" title="Automated SMS: send payment reminders to members with pending contributions">⚡ Send SMS Reminders</button>
             <button id="admin-collect-btn" class="primary-btn hidden">＋ Record Member Payment</button>
             <button id="open-disbursement-modal" class="secondary-btn hidden">－ Record Fund Spending</button>
           </div>
@@ -667,39 +668,53 @@
     </div>
   </dialog>
 
-  <!-- Change Password Modal -->
+  <!-- Change Password & Mobile Number Modal -->
   <dialog id="password-dialog" class="modal">
     <div class="modal-drag-handle"></div>
-    <form id="password-form" class="modal-card">
+    <div class="modal-card">
       <div class="modal-head">
         <div>
-          <span class="eyebrow-accent">SECURITY</span>
-          <h2>Change Password</h2>
+          <span class="eyebrow-accent">ACCOUNT &amp; SECURITY</span>
+          <h2>Security &amp; Profile</h2>
           <small class="muted" id="password-user-label">Signed in</small>
         </div>
         <button type="button" class="close-btn" data-close="password-dialog" aria-label="Close">×</button>
       </div>
 
-      <label>Current Password
-        <input id="pwd-current" type="password" required autocomplete="current-password" placeholder="Enter current password">
-      </label>
+      <!-- Mobile Number for Automated SMS -->
+      <div style="border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:16px;">
+        <label>Mobile Number (for automated SMS alerts)
+          <div style="display:flex;gap:8px;margin-top:6px;">
+            <input id="pwd-phone" type="tel" placeholder="e.g. 9876543210" style="flex:1;">
+            <button id="save-phone-btn" type="button" class="secondary-btn btn-sm">Save Mobile</button>
+          </div>
+        </label>
+        <span id="phone-saved-msg" class="tiny muted" style="display:block;margin-top:4px;">Used to dispatch automated SMS for pending savings, shares &amp; itinerary.</span>
+      </div>
 
-      <label>New Password
-        <input id="pwd-new" type="password" required minlength="6" autocomplete="new-password" placeholder="Min. 6 characters">
-      </label>
+      <!-- Password Change -->
+      <form id="password-form">
+        <label>Current Password
+          <input id="pwd-current" type="password" required autocomplete="current-password" placeholder="Enter current password">
+        </label>
 
-      <label>Confirm New Password
-        <input id="pwd-confirm" type="password" required minlength="6" autocomplete="new-password" placeholder="Re-enter new password">
-      </label>
+        <label>New Password
+          <input id="pwd-new" type="password" required minlength="6" autocomplete="new-password" placeholder="Min. 6 characters">
+        </label>
 
-      <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;margin-top:6px;">
-        <input type="checkbox" id="pwd-toggle-visibility" style="width:auto;margin:0;">
-        <span class="muted">Show passwords</span>
-      </label>
+        <label>Confirm New Password
+          <input id="pwd-confirm" type="password" required minlength="6" autocomplete="new-password" placeholder="Re-enter new password">
+        </label>
 
-      <p id="password-form-error" class="error-text" role="alert"></p>
-      <button class="primary-btn full" type="submit">Update Password</button>
-    </form>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="pwd-toggle-visibility" style="width:auto;margin:0;">
+          <span class="muted">Show passwords</span>
+        </label>
+
+        <p id="password-form-error" class="error-text" role="alert"></p>
+        <button class="primary-btn full" type="submit">Update Password</button>
+      </form>
+    </div>
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>

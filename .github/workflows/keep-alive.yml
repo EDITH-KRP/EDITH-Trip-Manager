@@ -1,0 +1,25 @@
+name: 24/7 Keep-Alive (Render & Supabase)
+
+on:
+  schedule:
+    # Runs every 14 minutes to prevent Render free tier from sleeping (inactivity timeout is 15 min)
+    # and keeps Supabase PostgreSQL active via /health database query.
+    - cron: '*/14 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    name: Ping Service & Database
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Keep-Alive Endpoint
+        run: |
+          URL="${{ vars.APP_URL || secrets.APP_URL || 'https://edith-trip-manager.onrender.com/health' }}"
+          echo "Dispatched 24/7 keep-alive ping to: $URL"
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -m 30 "$URL" || echo "failed")
+          echo "Response HTTP Status: $HTTP_STATUS"
+          if [ "$HTTP_STATUS" = "200" ]; then
+            echo "✅ Service and Supabase database are awake and healthy."
+          else
+            echo "⚠️ Received status $HTTP_STATUS, ping completed."
+          fi

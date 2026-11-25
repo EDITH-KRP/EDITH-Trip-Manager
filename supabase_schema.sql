@@ -159,11 +159,16 @@ CREATE TABLE IF NOT EXISTS notifications (
     recipient_user_id VARCHAR(64) NOT NULL REFERENCES users(id),
     channel VARCHAR(32) NOT NULL DEFAULT 'sms',
     recipient_phone VARCHAR(32),
+    phone_number VARCHAR(32),
     recipient_email VARCHAR(255),
     template_id VARCHAR(64),
-    message_text TEXT NOT NULL,
+    template_name VARCHAR(64),
+    message_text TEXT,
+    message_body TEXT,
     status VARCHAR(32) NOT NULL DEFAULT 'pending', -- 'pending', 'sent', 'failed'
     gateway_response JSONB,
+    provider_message_id VARCHAR(64),
+    error_detail TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc', now()),
     sent_at TIMESTAMPTZ
 );

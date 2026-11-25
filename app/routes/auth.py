@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.database import get_database
-from app.schemas import LoginRequest, TokenResponse, PasswordChange
+from app.schemas import LoginRequest, TokenResponse, PasswordChange, PhoneUpdateRequest
 from app.security import verify_password, create_access_token, hash_password
 from app.dependencies import get_current_user
 
@@ -40,6 +40,7 @@ async def login(payload: LoginRequest):
             "name": user["name"],
             "email": user["email"],
             "role": user["role"],
+            "phone": user.get("phone"),
         },
     }
 
@@ -64,3 +65,18 @@ async def change_password(payload: PasswordChange, user=Depends(get_current_user
         }},
     )
     return {"message": "Password updated successfully"}
+
+
+@router.put("/phone")
+@router.post("/phone")
+async def update_phone(payload: PhoneUpdateRequest, user=Depends(get_current_user)):
+    clean = "".join(filter(str.isdigit, payload.phone))[-10:]
+    if len(clean) != 10:
+        raise HTTPException(status_code=422, detail="Phone number must contain a valid 10-digit mobile number")
+    formatted = f"+91{clean}"
+    db = get_database()
+    await db.users.update_one(
+        {"_id": user["_id"]},
+        {"$set": {"phone": formatted}},
+    )
+    return {"message": f"Phone number updated to {formatted}", "phone": formatted}

@@ -556,11 +556,16 @@ class DatabaseManager:
                 recipient_user_id VARCHAR(64) NOT NULL,
                 channel VARCHAR(32) NOT NULL DEFAULT 'sms',
                 recipient_phone VARCHAR(32),
+                phone_number VARCHAR(32),
                 recipient_email VARCHAR(255),
                 template_id VARCHAR(64),
-                message_text {text_type} NOT NULL,
+                template_name VARCHAR(64),
+                message_text {text_type},
+                message_body {text_type},
                 status VARCHAR(32) NOT NULL DEFAULT 'pending',
                 gateway_response {json_type},
+                provider_message_id VARCHAR(64),
+                error_detail {text_type},
                 created_at {ts_type} NOT NULL,
                 sent_at {ts_type}
             )
@@ -643,6 +648,19 @@ class DatabaseManager:
             try:
                 with self.engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE groups ADD COLUMN {col_def}"))
+            except Exception:
+                pass
+
+        for col_def in [
+            "phone_number VARCHAR(32)",
+            "template_name VARCHAR(64)",
+            f"message_body {text_type}",
+            "provider_message_id VARCHAR(64)",
+            f"error_detail {text_type}",
+        ]:
+            try:
+                with self.engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE notifications ADD COLUMN {col_def}"))
             except Exception:
                 pass
 

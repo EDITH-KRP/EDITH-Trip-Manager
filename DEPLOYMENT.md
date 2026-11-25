@@ -11,6 +11,8 @@ This guide walks you through taking **EDITH Trip Manager** live to production wi
 | **Database** | PostgreSQL 15+ (ACID relational) | [Supabase](https://supabase.com) (500MB free managed Postgres) |
 | **Backend & Frontend** | FastAPI + Monochrome HTML5/CSS3/Vanilla JS | [Render.com](https://render.com) (Free 750 hrs/month) or [Railway](https://railway.app) |
 | **Alternative Hosts** | Docker Container | [Koyeb](https://koyeb.com) / [Fly.io](https://fly.io) / [Hetzner VPS](https://hetzner.com) |
+| **Keep-Alive (24/7)** | GitHub Actions + FastAPI Worker | 100% Free (No Render sleep & No Supabase pause) |
+| **SMS Automation** | Fast2SMS Gateway | Automated reminders, payment confirmations, itinerary alerts |
 | **Security** | Argon2id + JWT + Role Guard | Built-in (Admin vs Member RBAC) |
 
 > **Single-Service Architecture:** FastAPI directly serves both the high-performance JSON API (`/api/v1/*`) and the static monochrome web application from the root `/`. You only deploy **one single service** — zero CORS issues, instant HTTPS, and single-click deploys.
@@ -100,7 +102,52 @@ Render is the simplest and best host for FastAPI. It provides automatic HTTPS (`
    - `ADMIN_NAME`: `Prajwal`
    - `ADMIN_EMAIL`: `prajwal@edith.travel`
    - `ADMIN_PASSWORD`: `Prajwal784`
+   - `APP_URL`: `https://edith-trip-manager.onrender.com` (Your live Render URL)
+   - `KEEP_ALIVE_ENABLED`: `true`
+   - `SMS_ENABLED`: `true`
+   - `SMS_GATEWAY_API_KEY`: *(Optional: Your Fast2SMS API key)*
 5. Click **Deploy Web Service**!
+
+---
+
+## ⚡ Part 3: 24/7 Keep-Alive Automation (Never Sleep)
+
+Both Render's free tier (spins down after 15 min inactivity) and Supabase's free tier (pauses after 7 days inactivity) are kept **100% active 24 hours a day, 7 days a week** through our dual-layer keep-alive architecture:
+
+### Layer 1: GitHub Actions 24/7 External Ping Workflow
+- The repository includes `.github/workflows/keep-alive.yml`.
+- It executes automatically every 14 minutes using GitHub's free runners.
+- Set your GitHub Repository Secret:
+  1. In your GitHub repository, go to **Settings** ➔ **Secrets and variables** ➔ **Actions**.
+  2. Click **New repository secret**.
+  3. **Name:** `APP_URL`
+  4. **Value:** `https://your-app-name.onrender.com`
+- Every 14 minutes, GitHub triggers a health check to `/health`, preventing Render from ever sleeping.
+
+### Layer 2: Internal Supabase Keep-Alive Background Worker
+- In `app/main.py`, a background asynchronous worker `keep_alive_worker()` runs every 10 minutes.
+- It performs an active query against PostgreSQL (`users` table).
+- This ensures Supabase records continuous active queries and never triggers its 7-day pause rule.
+- Whenever an external ping hits `/health`, FastAPI also actively executes a database query to keep the database connection pool warm.
+
+---
+
+## 📲 Part 4: Automated SMS Reminders & Alerts
+
+Crew members receive automated SMS alerts for pending monthly savings, payment verifications, expense shares, and itinerary changes.
+
+### Supported Gateway: Fast2SMS (India DLT & Quick SMS)
+1. Sign up on [https://www.fast2sms.com](https://www.fast2sms.com).
+2. Grab your API Key from the Fast2SMS Dev API panel.
+3. Add environment variables in Render:
+   - `SMS_ENABLED` = `true`
+   - `SMS_GATEWAY_API_KEY` = `your_fast2sms_api_key`
+4. *Simulation Mode:* If no API key is provided, the system simulates SMS delivery in application logs and saves records in the `notifications` database table.
+
+### Triggering SMS Reminders:
+- **Automatic Daily Background Check:** The server runs a 24-hour cycle checking for members whose contributions are pending for the active month, automatically dispatching SMS alerts.
+- **Admin 1-Click Trigger:** As Admin Prajwal, navigate to **Trip Fund** and click the **"Send SMS Reminders"** button to immediately notify all members with pending contributions for that month.
+- **Member Mobile Number Registration:** Any member can click **"Account & Security"** in the top bar or sidebar to enter/update their 10-digit mobile number.
 
 ---
 
