@@ -33,13 +33,13 @@ def serialize_group(group: dict) -> dict:
         "custody_holder_name": group["custody_holder_name"],
         "currency": group["currency"],
         "created_by": group["created_by"],
-        "trip_destination": group.get("trip_destination", "To be decided"),
+        "trip_destination": group.get("trip_destination") or "To be decided",
         "trip_start_date": _fmt_date(group.get("trip_start_date")),
         "trip_end_date": _fmt_date(group.get("trip_end_date")),
-        "planned_trip_budget": group.get("planned_trip_budget", 0),
-        "trip_notes": group.get("trip_notes", ""),
-        "trip_stops": group.get("trip_stops", []),
-        "trip_title": group.get("trip_title", group["name"]),
+        "planned_trip_budget": group.get("planned_trip_budget") or 0,
+        "trip_notes": group.get("trip_notes") or "",
+        "trip_stops": group.get("trip_stops") or [],
+        "trip_title": group.get("trip_title") or group["name"],
     }
 
 
@@ -258,20 +258,24 @@ async def list_group_members(group_code: str, user=Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="You are not a member of this group")
 
     cursor = db.memberships.find({"group_id": str(group["_id"])})
+    user_ids = [item["user_id"] async for item in cursor]
     members = []
-    async for item in cursor:
-        person = await db.users.find_one(
-            {"_id": ObjectId(item["user_id"])},
+    if user_ids:
+        users_cursor = db.users.find(
+            {"_id": {"$in": user_ids}},
             {"name": 1, "role": 1, "phone": 1, "email": 1},
         )
-        if person:
-            members.append({
-                "id": str(person["_id"]),
-                "name": person.get("name", "Member"),
-                "role": person.get("role", "member"),
-                "email": person.get("email", ""),
-                "phone": person.get("phone"),
-            })
+        user_lookup = {str(p["_id"]): p async for p in users_cursor}
+        for uid in user_ids:
+            person = user_lookup.get(uid)
+            if person:
+                members.append({
+                    "id": str(person["_id"]),
+                    "name": person.get("name", "Member"),
+                    "role": person.get("role", "member"),
+                    "email": person.get("email", ""),
+                    "phone": person.get("phone"),
+                })
     return {"members": members, "count": len(members)}
 
 

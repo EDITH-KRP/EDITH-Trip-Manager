@@ -207,12 +207,12 @@ async def get_balances(group_code: str, user=Depends(get_current_user)):
     group, member_ids = await _get_member_group(db, group_code, user)
     net = defaultdict(int)
     names = {}
+    if member_ids:
+        users_cursor = db.users.find({"_id": {"$in": member_ids}}, {"name": 1})
+        async for person in users_cursor:
+            names[str(person["_id"])] = person.get("name", "Member")
     for uid in member_ids:
-        try:
-            person = await db.users.find_one({"_id": ObjectId(uid)}, {"name": 1})
-            names[uid] = person.get("name", "Member") if person else "Member"
-        except Exception:
-            names[uid] = "Member"
+        names.setdefault(uid, "Member")
 
     cursor = db.expenses.find({"group_id": str(group["_id"]), "status": {"$ne": "reversed"}})
     total_expenses = 0
@@ -252,6 +252,7 @@ async def get_balances(group_code: str, user=Depends(get_current_user)):
     return {
         "group_code": group_code.upper(),
         "total_expenses": total_expenses,
+        "balances": {uid: net.get(uid, 0) for uid in member_ids},
         "member_balances": [
             {"user_id": uid, "name": names.get(uid, "Member"), "net_balance": net.get(uid, 0)}
             for uid in member_ids
@@ -259,6 +260,36 @@ async def get_balances(group_code: str, user=Depends(get_current_user)):
         "suggested_settlements": transfers,
         "explanation": "Positive balance means the member should receive money; negative means they owe money.",
     }
+
+
+@router.get("/settlements")
+async def list_settlements(group_code: str, user=Depends(get_current_user)):
+    db = get_database()
+    group, member_ids = await _get_member_group(db, group_code, user)
+    names = {}
+    if member_ids:
+        users_cursor = db.users.find({"_id": {"$in": member_ids}}, {"name": 1})
+        async for person in users_cursor:
+            names[str(person["_id"])] = person.get("name", "Member")
+    for uid in member_ids:
+        names.setdefault(uid, "Member")
+
+    cursor = db.settlements.find({"group_id": str(group["_id"])}).sort("created_at", -1)
+    settlements = []
+    async for s in cursor:
+        settlements.append({
+            "id": str(s["_id"]),
+            "from_user_id": s["from_user_id"],
+            "from_name": names.get(s["from_user_id"], "Member"),
+            "to_user_id": s["to_user_id"],
+            "to_name": names.get(s["to_user_id"], "Member"),
+            "amount": int(s["amount"]),
+            "status": s["status"],
+            "note": s.get("note", ""),
+            "settlement_date": str(s.get("settlement_date") or "")[:10],
+            "created_at": str(s.get("created_at") or ""),
+        })
+    return {"settlements": settlements, "count": len(settlements)}
 
 
 @router.post("/settlements", status_code=201)

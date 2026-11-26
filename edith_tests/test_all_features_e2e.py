@@ -10,6 +10,11 @@ sys.path.insert(0, str(WORKSPACE_ROOT))
 os.environ["SUPABASE_DB_URL"] = ""
 
 import asyncio
+import json
+import subprocess
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime, date, timezone
 from app.main import app, lifespan, health
 from app.database import get_database, ObjectId
@@ -204,7 +209,7 @@ async def run_all_feature_tests():
         # Reset month records and transactions for clean, repeatable testing
         await db.contributions.update_many(
             {"group_id": str(group["_id"])},
-            {"$set": {"status": "pending", "amount_paid": 0, "utr_reference": None, "notes": ""}}
+            {"$set": {"status": "pending", "amount": 2000, "amount_due": 2000, "amount_paid": 0, "utr_reference": None, "notes": ""}}
         )
         await db.kitty_transactions.delete_many({"group_id": str(group["_id"])})
         await db.expenses.delete_many({"group_id": str(group["_id"])})
@@ -841,9 +846,150 @@ async def run_all_feature_tests():
         notifs = await db.notifications.find({}).to_list()
         runner.check(len(notifs) >= 1, "Automated SMS notification logged in notifications table", f"{len(notifs)} logged")
 
+        # 8. Physical custodian reconciliation WITH compensating adjustment (tests adjustment_type column)
+        rec_adj = await reconcile_kitty_balance(
+            group_code="EDITH-TRIP-01",
+            payload=KittyReconcileRequest(actual_bank_balance=8000, apply_adjustment=True, notes="Interest credit adjustment"),
+            admin=prajwal_admin,
+        )
+        runner.check(rec_adj["adjustment_applied"] is True and rec_adj["status"] == "balanced", "Custodian reconciliation adjustment persisted cleanly", rec_adj["status"])
+
+    # =====================================================================
+    # FEATURE 9: LIVE HTTP API PERSISTENCE ACROSS SERVER RESTART & REFRESH
+    # =====================================================================
+    runner.section("9. Live HTTP Persistence Across Server Restarts & Refresh Contracts")
+
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+
+    sub_env = {**os.environ, "SUPABASE_DB_URL": ""}
+    base_url = f"http://127.0.0.1:{free_port}"
+    local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def start_uvicorn():
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(free_port), "--workers", "1"],
+            cwd=str(WORKSPACE_ROOT),
+            env=sub_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(40):
+            try:
+                with local_opener.open(f"{base_url}/health", timeout=1) as r:
+                    if r.status == 200:
+                        return proc
+            except Exception:
+                time.sleep(0.25)
+        proc.terminate()
+        raise RuntimeError("Test uvicorn server did not become healthy in time")
+
+    def http_req(path, method="GET", token=None, body=None):
+        hdrs = {"Content-Type": "application/json"}
+        if token:
+            hdrs["Authorization"] = f"Bearer {token}"
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(f"{base_url}{path}", data=data, headers=hdrs, method=method)
+        with local_opener.open(req, timeout=5) as resp:
+            return resp.status, dict(resp.headers), json.loads(resp.read().decode())
+
+    proc1 = start_uvicorn()
+    try:
+        # 0. Verify HTML and JS static routes include no-store headers
+        with local_opener.open(f"{base_url}/", timeout=5) as root_resp:
+            root_cc = root_resp.headers.get("Cache-Control", "")
+            runner.check(root_resp.status == 200 and "no-store" in root_cc.lower(), "Root HTML / served with Cache-Control: no-store", root_cc)
+
+        # 1. Login via HTTP and verify Cache-Control: no-store
+        st, hdrs, login_resp = http_req("/api/v1/auth/login", "POST", body={"email": "Prajwal", "password": os.getenv("ADMIN_PASSWORD", "Prajwal784")})
+        tok = login_resp["access_token"]
+        runner.check(st == 200 and bool(tok), "HTTP Login succeeded on live ASGI server")
+        cc = hdrs.get("Cache-Control", hdrs.get("cache-control", ""))
+        runner.check("no-store" in cc.lower(), "API responses include Cache-Control: no-store against stale refresh", cc)
+
+        # 2. Check /api/v1/info & UI contracts
+        _, _, info_resp = http_req("/api/v1/info", "GET", token=tok)
+        runner.check("is_supabase" in info_resp and "database_mode" in info_resp, "/api/v1/info returns database_mode & is_supabase metadata")
+
+        # 3. Record Month 3 contribution for Prajwal via admin-collect HTTP endpoint
+        _, _, members_resp = http_req("/api/v1/groups/EDITH-TRIP-01/members", "GET", token=tok)
+        prajwal_id = next(m["id"] for m in members_resp["members"] if m["name"] == "Prajwal")
+        st_col, _, col_resp = http_req(
+            "/api/v1/groups/EDITH-TRIP-01/kitty/contributions/admin-collect",
+            "POST",
+            token=tok,
+            body={"user_id": prajwal_id, "month_index": 3, "amount": 2000, "payment_mode": "Google Pay", "notes": "Live HTTP persistence test"},
+        )
+        runner.check(st_col == 200 and "2,000" in col_resp["message"], "HTTP admin-collect recorded Month 3 payment (₹2,000)")
+
+        # 4. Duplicate collection for same verified month blocked with 409
+        try:
+            http_req(
+                "/api/v1/groups/EDITH-TRIP-01/kitty/contributions/admin-collect",
+                "POST",
+                token=tok,
+                body={"user_id": prajwal_id, "month_index": 3, "amount": 2000, "payment_mode": "Google Pay"},
+            )
+            runner.check(False, "Duplicate admin-collect for already verified month must return 409")
+        except urllib.error.HTTPError as e:
+            runner.check(e.code == 409, "Duplicate admin-collect blocked with 409 Conflict")
+
+        # 5. Check contributions/my includes user_id & member_name (fixes Submit UTR button visibility)
+        _, _, parichay_login = http_req("/api/v1/auth/login", "POST", body={"email": "Parichay", "password": "Parichay392"})
+        _, _, p_my = http_req("/api/v1/groups/EDITH-TRIP-01/kitty/contributions/my", "GET", token=parichay_login["access_token"])
+        first_c = p_my["contributions"][0]
+        runner.check(bool(first_c.get("user_id")) and first_c.get("member_name") == "Parichay", "/contributions/my includes user_id & member_name for UI controls")
+
+        # 6. Check balances includes both balances dict & member_balances, plus /settlements & /audit-logs
+        _, _, bal_resp = http_req("/api/v1/groups/EDITH-TRIP-01/balances", "GET", token=tok)
+        runner.check("balances" in bal_resp and "member_balances" in bal_resp, "/balances returns both balances map and member_balances array")
+        _, _, set_resp = http_req("/api/v1/groups/EDITH-TRIP-01/settlements", "GET", token=tok)
+        runner.check("settlements" in set_resp and set_resp["count"] >= 1, "GET /settlements returns recorded settlements")
+        _, _, aud_resp = http_req("/api/v1/admin/audit-logs?limit=10", "GET", token=tok)
+        runner.check("audit_logs" in aud_resp and aud_resp["count"] >= 1, "GET /admin/audit-logs returns audit_logs array")
+
+        # Capture totals before full server restart
+        _, _, pre_sum = http_req("/api/v1/groups/EDITH-TRIP-01/kitty/summary", "GET", token=tok)
+        expected_collected = pre_sum["fund_collected"]
+        expected_balance = pre_sum["kitty_balance"]
+        runner.check(expected_collected == 12000 and expected_balance == 10000, "Pre-restart Fund Collected ₹12,000 and Balance ₹10,000 confirmed", f"Collected: ₹{expected_collected}, Balance: ₹{expected_balance}")
+    finally:
+        proc1.terminate()
+        proc1.wait(timeout=5)
+
+    # Start a BRAND NEW uvicorn server instance (simulates full page refresh after server restart)
+    proc2 = start_uvicorn()
+    try:
+        # Verify existing JWT token still authenticates after server restart and data did NOT reset to 0!
+        st2, _, post_sum = http_req("/api/v1/groups/EDITH-TRIP-01/kitty/summary", "GET", token=tok)
+        runner.check(st2 == 200 and post_sum["fund_collected"] == expected_collected and post_sum["kitty_balance"] == expected_balance,
+                     "Post-restart refresh retains 100% of recorded payments (0 data reset)",
+                     f"Collected: ₹{post_sum['fund_collected']}, Balance: ₹{post_sum['kitty_balance']}")
+
+        _, _, post_bal = http_req("/api/v1/groups/EDITH-TRIP-01/balances", "GET", token=tok)
+        runner.check(post_bal["total_expenses"] == 10200, "Post-restart shared expenses retained", f"Total: ₹{post_bal['total_expenses']}")
+
+        _, _, post_my = http_req("/api/v1/groups/EDITH-TRIP-01/kitty/contributions/my", "GET", token=tok)
+        m3_row = next(c for c in post_my["contributions"] if c["month_index"] == 3)
+        runner.check(m3_row["status"] == "verified" and m3_row["amount_paid"] == 2000, "Month 3 direct collection persisted as verified across restart")
+
+        # Verify invalid/tampered token fails cleanly with 401
+        try:
+            http_req("/api/v1/groups/mine", "GET", token="invalid.jwt.token")
+            runner.check(False, "Invalid JWT must fail with 401")
+        except urllib.error.HTTPError as e:
+            runner.check(e.code == 401, "Invalid JWT returns 401 Unauthorized (triggers UI re-login instead of showing 0)")
+    finally:
+        proc2.terminate()
+        proc2.wait(timeout=5)
+
     print(f"\n{'='*75}")
     print(f"🎉 FINAL TEST RESULTS: {runner.passed} PASSED | {runner.failed} FAILED")
     print(f"{'='*75}\n")
+    if runner.failed > 0:
+        sys.exit(1)
 
 if __name__ == "__main__":
     asyncio.run(run_all_feature_tests())

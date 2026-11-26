@@ -6,7 +6,7 @@ class Settings(BaseSettings):
     environment: str = "development"
     api_prefix: str = "/api/v1"
     secret_key: str = "DEFAULT_REPLACE_WITH_A_LONG_RANDOM_SECRET_KEY_FOR_JWT_SIGNING"
-    access_token_expire_minutes: int = 60
+    access_token_expire_minutes: int = 10080
 
     # Supabase / PostgreSQL Connection
     # Direct PostgreSQL URI or Connection Pooler: postgresql://postgres:[PASSWORD]@db.[REF].supabase.co:5432/postgres

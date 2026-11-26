@@ -7,5 +7,7 @@ __pycache__/
 .vscode/
 .idea/
 data/*.db
+data/*.db-wal
+data/*.db-shm
 data/*.sqlite
 data/*.json

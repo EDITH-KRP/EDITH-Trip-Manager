@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS kitty_transactions (
     group_id VARCHAR(64) NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
     type VARCHAR(32) NOT NULL DEFAULT 'inflow', -- 'contribution_inflow', 'disbursement', 'reconciliation_adjustment'
     transaction_type VARCHAR(64),
+    adjustment_type VARCHAR(32),
     amount INTEGER NOT NULL,
     category VARCHAR(64),
     description TEXT NOT NULL,
@@ -310,8 +311,8 @@ BEGIN
     FOR u_id IN SELECT id FROM users WHERE id IN ('usr_prajwal_001', 'usr_parichay_002', 'usr_srujan_003', 'usr_nitish_004') LOOP
         FOR m IN 1..12 LOOP
             due := (timezone('utc', now()) + (m || ' months')::interval);
-            INSERT INTO contributions (group_id, user_id, month_index, due_date, amount, status, created_at)
-            VALUES ('grp_edith_001', u_id, m, due, 2000, 'pending', now())
+            INSERT INTO contributions (group_id, user_id, month_index, cycle_month, due_date, amount, amount_due, status, created_at)
+            VALUES ('grp_edith_001', u_id, m, to_char(due, 'Mon-YYYY'), due, 2000, 2000, 'pending', now())
             ON CONFLICT (group_id, month_index, user_id) DO NOTHING;
         END LOOP;
     END LOOP;

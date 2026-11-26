@@ -40,6 +40,8 @@ def clean_database():
         cur.execute("""
             UPDATE contributions
             SET status = 'pending',
+                amount = 2000,
+                amount_due = 2000,
                 amount_paid = 0,
                 utr_reference = NULL,
                 payment_date = NULL,

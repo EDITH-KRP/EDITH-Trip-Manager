@@ -53,18 +53,18 @@ The production database is clean with zero dummy expenses, zero test disbursemen
 4. Click the green **Run** button.
 5. All 9 relational tables (`users`, `groups`, `memberships`, `contributions`, `kitty_transactions`, `expenses`, `settlements`, `notifications`, `audit_logs`) and the 4 crew members are initialized. **There are zero dummy expenses or test transactions.**
 
-### Step 3: Get Your Supabase Connection String
-1. Go to **Project Settings** (gear icon) ➔ **Database**.
-2. Under **Connection string**, select **URI**:
-   - **Direct (port 5432):**
+### Step 3: Get Your Supabase Connection String (CRITICAL FOR RENDER)
+1. Click the **Connect** button at the top of your Supabase Dashboard (or go to **Project Settings** ➔ **Database**).
+2. Select **Method: Session pooler** (or **Transaction pooler**) — **DO NOT** use Direct Connection (`db.*.supabase.co:5432`) on Render Free Tier because Supabase direct endpoints are IPv6-only and Render requires IPv4!
+   - **Session Pooler (IPv4, Recommended for Render):**
      ```text
-     postgresql://postgres:[PASSWORD]@db.[PROJECT-REF].supabase.co:5432/postgres
+     postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-0-[REGION].pooler.supabase.com:5432/postgres
      ```
-   - **Transaction Pooler (port 6543, recommended for IPv4 cloud hosts):**
+   - **Transaction Pooler (IPv4, Port 6543):**
      ```text
      postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-0-[REGION].pooler.supabase.com:6543/postgres
      ```
-3. Copy this URI string for Step 2 below.
+3. Verify your Render `/health` endpoint returns `"database": "supabase_postgresql"` (if it says `"local_sqlite"`, Render cannot reach your Supabase URL and data will reset on container restarts!).
 
 ---
 
@@ -93,7 +93,7 @@ Render is the simplest and best host for FastAPI. It provides automatic HTTPS (`
    - **Branch:** `main`
    - **Runtime:** `Python 3`
    - **Build Command:** `pip install -r requirements.txt`
-   - **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 2 --proxy-headers`
+   - **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers`
    - **Instance Type:** `Free`
 4. Under **Environment Variables**, add:
    - `ENVIRONMENT`: `production`

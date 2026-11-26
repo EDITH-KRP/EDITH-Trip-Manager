@@ -8,6 +8,7 @@ const state = {
   members: [],
   expenses: [],
   balances: null,
+  settlements: [],
   fundSummary: null,
   myContributions: [],
   allContributions: [],
@@ -22,16 +23,22 @@ const dateToday = () => new Date().toISOString().slice(0, 10);
 function headers() {
   return {
     "Content-Type": "application/json",
+    "Cache-Control": "no-cache",
     ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
   };
 }
 
 async function api(path, options = {}) {
   const res = await fetch(`${API}${path}`, {
+    cache: "no-store",
     ...options,
     headers: { ...headers(), ...(options.headers || {}) },
   });
   const data = await res.json().catch(() => ({ detail: "Unexpected server response" }));
+  if (res.status === 401 && !path.startsWith("/auth/login")) {
+    logout();
+    throw new Error(data.detail || "Session expired. Please sign in again.");
+  }
   if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
   return data;
 }
@@ -66,13 +73,15 @@ function showView(name) {
   $("page-kicker").textContent = titles[name][0];
   $("page-title").textContent = titles[name][1];
   
-  if (name === "fund") refreshFund();
-  if (name === "expenses") refreshExpenses();
+  if (name === "fund") refreshFund().then(renderOverview).catch(e => toast(e.message));
+  if (name === "expenses") refreshExpenses().then(renderOverview).catch(e => toast(e.message));
   if (name === "trip") renderTrip();
 }
 
 function logout() {
   sessionStorage.clear();
+  localStorage.removeItem("edith_token");
+  localStorage.removeItem("edith_user");
   state.token = null;
   state.user = null;
   $("app-shell").classList.add("hidden");
@@ -82,6 +91,8 @@ function logout() {
 function loginSuccess(data) {
   state.token = data.access_token;
   state.user = data.user;
+  localStorage.setItem("edith_token", state.token);
+  localStorage.setItem("edith_user", JSON.stringify(state.user));
   sessionStorage.setItem("edith_token", state.token);
   sessionStorage.setItem("edith_user", JSON.stringify(state.user));
   
@@ -98,13 +109,28 @@ function loginSuccess(data) {
   $("toggle-all-contributions-btn")?.classList.toggle("hidden", !isAdmin);
   $("send-sms-reminders-btn")?.classList.toggle("hidden", !isAdmin);
   $("audit-btn")?.classList.toggle("hidden", !isAdmin);
+  $("edit-trip-btn")?.classList.toggle("hidden", !isAdmin);
 
   loadApp();
 }
 
 async function loadApp() {
   try {
-    const groups = await api("/groups/mine");
+    const [groups, serverInfo] = await Promise.all([
+      api("/groups/mine"),
+      api("/info").catch(() => null),
+    ]);
+
+    const banner = $("db-mode-banner");
+    const isLocalHost = ["127.0.0.1", "localhost", ""].includes(window.location.hostname);
+    if (banner && serverInfo && !serverInfo.is_supabase && !isLocalHost) {
+      $("db-mode-text").textContent =
+        "⚠ Running on temporary container storage (Supabase DB is disconnected). Recorded data resets when Render restarts — configure a valid SUPABASE_DB_URL (Session Pooler) in Render Environment.";
+      banner.classList.remove("hidden");
+    } else if (banner) {
+      banner.classList.add("hidden");
+    }
+
     const group = groups.groups.find(g => g.group_code === state.groupCode) || groups.groups[0];
     if (!group) {
       toast("You are not assigned to a trip group yet.");
@@ -133,7 +159,7 @@ async function loadApp() {
     renderOverview();
     renderTrip();
   } catch (e) {
-    toast(e.message);
+    toast(e.message || "Failed to refresh dashboard data.");
   }
 }
 
@@ -210,25 +236,25 @@ function renderOverviewBalances() {
 /* ==================== TRIP FUND MODULE ==================== */
 
 async function refreshFund() {
-  try {
-    const summary = await api(`/groups/${encodeURIComponent(state.groupCode)}/kitty/summary`);
-    state.fundSummary = summary;
-
-    const myContribs = await api(`/groups/${encodeURIComponent(state.groupCode)}/kitty/contributions/my`);
-    state.myContributions = myContribs.contributions || [];
-
-    const txs = await api(`/groups/${encodeURIComponent(state.groupCode)}/kitty/transactions`);
-    state.fundTransactions = txs.transactions || [];
-
-    if (state.user?.role === "admin") {
-      const allContribs = await api(`/groups/${encodeURIComponent(state.groupCode)}/kitty/contributions/all`);
-      state.allContributions = allContribs.contributions || [];
-    }
-
-    renderFund();
-  } catch (e) {
-    console.error("Fund refresh error:", e);
+  const code = encodeURIComponent(state.groupCode);
+  const requests = [
+    api(`/groups/${code}/kitty/summary`),
+    api(`/groups/${code}/kitty/contributions/my`),
+    api(`/groups/${code}/kitty/transactions`),
+  ];
+  if (state.user?.role === "admin") {
+    requests.push(api(`/groups/${code}/kitty/contributions/all`));
   }
+
+  const [summary, myContribs, txs, allContribs] = await Promise.all(requests);
+  state.fundSummary = summary;
+  state.myContributions = myContribs.contributions || [];
+  state.fundTransactions = txs.transactions || [];
+  if (allContribs) {
+    state.allContributions = allContribs.contributions || [];
+  }
+
+  renderFund();
 }
 
 function renderFund() {
@@ -259,20 +285,34 @@ function renderFund() {
     $("my-contributions-list").innerHTML = recordsToRender.map(c => {
       const isPaid = c.status === "verified";
       const isSubmitted = c.status === "submitted";
+      const isRejected = c.status === "rejected";
       const badgeHtml = isPaid
         ? '<span class="badge-paid">✓ Paid</span>'
-        : (isSubmitted ? '<span class="badge-pending">Submitted (Review)</span>' : '<span class="badge-pending">Pending</span>');
+        : isSubmitted
+          ? '<span class="badge-pending">Submitted (Review)</span>'
+          : isRejected
+            ? '<span class="badge-pending">Rejected</span>'
+            : '<span class="badge-pending">Pending</span>';
 
       // Admin fast 1-click action or member submit action
       let actionBtn = "";
+      const isOwner = !c.user_id || c.user_id === state.user?.id;
       if (isAdmin && !isPaid) {
         actionBtn = `<button class="secondary-btn btn-sm" onclick="directVerifyContribution('${c.id}')">✓ Mark Paid</button>`;
-      } else if (!isPaid && !isSubmitted && c.user_id === state.user?.id) {
-        actionBtn = `<button class="secondary-btn btn-sm" onclick="openFundSubmitModal('${c.id}', ${c.month_index}, ${c.amount_due})">Submit UTR</button>`;
+      } else if (!isPaid && !isSubmitted && isOwner) {
+        const label = isRejected ? "Resubmit UTR" : "Submit UTR";
+        actionBtn = `<button class="secondary-btn btn-sm" onclick="openFundSubmitModal('${c.id}', ${c.month_index}, ${c.amount_due})">${label}</button>`;
       }
 
       // Member name label if showing all members
-      const memberName = c.member_name ? `<span class="contrib-member-name">${escapeHtml(c.member_name)}</span>` : "";
+      const displayName = c.member_name || c.user_name;
+      const memberName = (state.showAllMembersSchedule && displayName)
+        ? `<span class="contrib-member-name">${escapeHtml(displayName)}</span>`
+        : "";
+
+      const footerNote = isRejected && c.rejection_reason
+        ? `Rejected: ${escapeHtml(c.rejection_reason)}`
+        : (c.utr_reference ? `Ref: ${escapeHtml(c.utr_reference)}` : 'Due: 10th of month');
 
       return `
         <div class="contrib-card">
@@ -285,7 +325,7 @@ function renderFund() {
             ${memberName}
           </div>
           <div class="contrib-card-footer">
-            <small class="muted">${c.utr_reference ? `Ref: ${escapeHtml(c.utr_reference)}` : 'Due: 10th of month'}</small>
+            <small class="muted">${footerNote}</small>
             ${actionBtn}
           </div>
         </div>
@@ -293,19 +333,25 @@ function renderFund() {
     }).join("");
   }
 
-  // Render Fund Disbursements
+  // Render Fund Ledger (Inflows & Disbursements)
   if (!state.fundTransactions.length) {
-    $("fund-transactions-list").innerHTML = '<p class="muted">No payments made from the fund yet.</p>';
+    $("fund-transactions-list").innerHTML = '<p class="muted">No fund activity recorded yet.</p>';
   } else {
-    $("fund-transactions-list").innerHTML = state.fundTransactions.map(tx => `
-      <div class="disb-card">
-        <div>
-          <b>${escapeHtml(tx.description || tx.recipient_name || 'Common Expense')}</b>
-          <small>${tx.created_at ? tx.created_at.slice(0, 10) : ''} · Logged by Admin</small>
+    $("fund-transactions-list").innerHTML = state.fundTransactions.map(tx => {
+      const txType = tx.transaction_type || tx.type || "";
+      const isInflow = txType === "contribution_inflow" || txType === "contribution_credit" || (txType === "adjustment" && tx.adjustment_type === "credit");
+      const sign = isInflow ? "+" : "-";
+      const cls = isInflow ? "positive-text" : "disb-amount-negative";
+      return `
+        <div class="disb-card">
+          <div>
+            <b>${escapeHtml(tx.description || tx.recipient_name || 'Fund Transaction')}</b>
+            <small>${tx.created_at ? tx.created_at.slice(0, 10) : ''} · ${isInflow ? 'Contribution Inflow' : 'Fund Spending'}</small>
+          </div>
+          <span class="${cls}">${sign}${money(tx.amount)}</span>
         </div>
-        <span class="disb-amount-negative">-${money(tx.amount)}</span>
-      </div>
-    `).join("");
+      `;
+    }).join("");
   }
 }
 
@@ -340,6 +386,9 @@ async function submitAdminCollection(ev) {
     return;
   }
 
+  const submitBtn = ev.target.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = true;
+
   try {
     const payload = {
       user_id: userId,
@@ -355,11 +404,14 @@ async function submitAdminCollection(ev) {
     });
 
     $("admin-collect-dialog").close();
+    $("collect-notes").value = "";
     toast(res.message || "Payment recorded successfully!");
     await refreshFund();
     renderOverview();
   } catch (e) {
     error.textContent = e.message;
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
   }
 }
 
@@ -432,26 +484,27 @@ async function submitDisbursement(ev) {
 /* ==================== EXPENSE SPLITTER MODULE ==================== */
 
 async function refreshExpenses() {
-  try {
-    const [expData, balData] = await Promise.all([
-      api(`/groups/${encodeURIComponent(state.groupCode)}/expenses`),
-      api(`/groups/${encodeURIComponent(state.groupCode)}/balances`),
-    ]);
-    state.expenses = expData.expenses || [];
-    state.balances = balData.balances || {};
-    renderExpenses(balData);
-    renderOverviewBalances();
-  } catch (e) {
-    console.error("Expense refresh error:", e);
-  }
+  const code = encodeURIComponent(state.groupCode);
+  const [expData, balData, settleData] = await Promise.all([
+    api(`/groups/${code}/expenses`),
+    api(`/groups/${code}/balances`),
+    api(`/groups/${code}/settlements`).catch(() => ({ settlements: [] })),
+  ]);
+  state.expenses = expData.expenses || [];
+  state.balances = balData.balances || Object.fromEntries((balData.member_balances || []).map(b => [b.user_id, b.net_balance]));
+  state.settlements = settleData.settlements || [];
+  renderExpenses(balData);
+  renderOverviewBalances();
 }
 
 function renderExpenses(balData) {
-  const total = state.expenses.reduce((s, x) => s + Number(x.amount || 0), 0);
+  const activeExpenses = state.expenses.filter(x => x.status !== "reversed");
+  const total = activeExpenses.reduce((s, x) => s + Number(x.amount || 0), 0);
   $("stat-expenses").textContent = money(total);
   $("expense-total").textContent = money(total);
 
   const myId = state.user?.id;
+  const isAdmin = state.user?.role === "admin";
   const myBal = Number(state.balances[myId] || 0);
   $("you-are-owed").textContent = myBal > 0 ? money(myBal) : "₹0";
   $("you-owe").textContent = myBal < 0 ? money(Math.abs(myBal)) : "₹0";
@@ -464,6 +517,7 @@ function renderExpenses(balData) {
     listEl.innerHTML = state.expenses.map(e => {
       const payer = state.members.find(m => m.id === e.paid_by_user_id);
       const payerName = payer ? payer.name : "Member";
+      const isReversed = e.status === "reversed";
       const categoryIcons = {
         "Food & Dining": "◈",
         "Accommodation": "⌂",
@@ -474,16 +528,17 @@ function renderExpenses(balData) {
         "Other": "○"
       };
       const icon = categoryIcons[e.category] || "○";
+      const canReverse = !isReversed && (e.created_by === myId || isAdmin);
       return `
-        <div class="expense-row-item">
+        <div class="expense-row-item" style="${isReversed ? 'opacity:0.55;' : ''}">
           <div class="expense-icon-badge">${icon}</div>
           <div class="expense-main-info">
-            <b>${escapeHtml(e.title)}</b>
-            <small>Paid by ${escapeHtml(payerName)} · ${e.expense_date ? e.expense_date.slice(0, 10) : ''} · ${escapeHtml(e.category || 'Expense')}</small>
+            <b style="${isReversed ? 'text-decoration:line-through;' : ''}">${escapeHtml(e.title)}</b>
+            <small>Paid by ${escapeHtml(payerName)} · ${e.expense_date ? e.expense_date.slice(0, 10) : ''} · ${escapeHtml(e.category || 'Expense')}${isReversed ? ' · Reversed' : ''}</small>
           </div>
           <div class="expense-amount-side">
             <strong>${money(e.amount)}</strong>
-            <small>${escapeHtml(e.split_type)}</small>
+            ${canReverse ? `<button class="secondary-btn btn-sm" style="margin-top:4px;padding:2px 8px;min-height:24px;font-size:11px;" onclick="reverseExpense('${e.id}')">Reverse</button>` : `<small>${escapeHtml(e.split_type)}</small>`}
           </div>
         </div>
       `;
@@ -492,20 +547,25 @@ function renderExpenses(balData) {
 
   // Render Balances List
   const balBox = $("balance-list");
-  balBox.innerHTML = Object.entries(state.balances).map(([uid, bal]) => {
-    const mem = state.members.find(m => m.id === uid);
-    const name = mem ? mem.name : "Member";
-    const isPos = bal > 0;
-    const isZero = bal === 0;
-    const colorClass = isZero ? "muted" : (isPos ? "positive-text" : "negative-text");
-    const sign = isPos ? "+" : "";
-    return `
-      <div class="balance-item-row">
-        <span>${escapeHtml(name)}</span>
-        <b class="${colorClass}">${sign}${money(bal)}</b>
-      </div>
-    `;
-  }).join("");
+  const entries = Object.entries(state.balances || {});
+  if (!entries.length) {
+    balBox.innerHTML = '<p class="muted">Balances will calculate once expenses are added.</p>';
+  } else {
+    balBox.innerHTML = entries.map(([uid, bal]) => {
+      const mem = state.members.find(m => m.id === uid);
+      const name = mem ? mem.name : "Member";
+      const isPos = bal > 0;
+      const isZero = bal === 0;
+      const colorClass = isZero ? "muted" : (isPos ? "positive-text" : "negative-text");
+      const sign = isPos ? "+" : "";
+      return `
+        <div class="balance-item-row">
+          <span>${escapeHtml(name)}</span>
+          <b class="${colorClass}">${sign}${money(bal)}</b>
+        </div>
+      `;
+    }).join("");
+  }
 
   // Render Suggested Settlements
   const settlements = balData?.suggested_settlements || [];
@@ -529,7 +589,55 @@ function renderExpenses(balData) {
       `;
     }).join("");
   }
+
+  // Render Recorded Settlements & Confirmations
+  const recBox = $("recorded-settlements-list");
+  if (recBox) {
+    if (!state.settlements.length) {
+      recBox.innerHTML = '<p class="muted">No settlement records yet.</p>';
+    } else {
+      recBox.innerHTML = state.settlements.map(s => {
+        const isConfirmed = s.status === "confirmed";
+        const canConfirm = !isConfirmed && (s.to_user_id === myId || isAdmin);
+        return `
+          <div class="settle-item">
+            <span><b>${escapeHtml(s.from_name)}</b> → <b>${escapeHtml(s.to_name)}</b> <small class="muted">(${isConfirmed ? 'Confirmed' : 'Pending'})</small></span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <strong>${money(s.amount)}</strong>
+              ${canConfirm ? `<button class="settle-btn" onclick="confirmSettlement('${s.id}')">Confirm</button>` : ''}
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+  }
 }
+
+window.reverseExpense = async function(expenseId) {
+  try {
+    await api(`/groups/${encodeURIComponent(state.groupCode)}/expenses/${expenseId}/reverse`, {
+      method: "POST",
+    });
+    toast("Expense reversed and balances recalculated.");
+    await refreshExpenses();
+    renderOverview();
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.confirmSettlement = async function(settlementId) {
+  try {
+    await api(`/groups/${encodeURIComponent(state.groupCode)}/settlements/${settlementId}/confirm`, {
+      method: "PATCH",
+    });
+    toast("Settlement confirmed and balances updated!");
+    await refreshExpenses();
+    renderOverview();
+  } catch (e) {
+    toast(e.message);
+  }
+};
 
 // Participant Chips Selection
 function renderParticipantChips() {
@@ -726,7 +834,7 @@ function renderTrip() {
       <div class="stop-card">
         <div>
           <h3>Stop ${s.stop_number || idx + 1}: ${escapeHtml(s.destination_name || s.destination)}</h3>
-          <p>${s.arrival_date ? `Arrives: ${s.arrival_date}` : ''} ${s.nights ? `· ${s.nights} nights` : ''} ${s.transit_mode ? `· Transit: ${s.transit_mode}` : ''}</p>
+          <p>${s.arrival_date ? `Arrives: ${s.arrival_date}` : ''} ${s.nights ? `· ${s.nights} nights` : (s.notes ? `· ${escapeHtml(s.notes)}` : '')} ${s.transit_mode || s.transport ? `· Transit: ${escapeHtml(s.transit_mode || s.transport)}` : ''}</p>
         </div>
       </div>
     `).join("");
@@ -753,6 +861,7 @@ function addStopInputRow(stop = {}) {
   const container = $("stop-editor");
   const div = document.createElement("div");
   div.className = "stop-edit-card";
+  const parsedNights = stop.nights ?? (stop.notes ? parseInt(stop.notes, 10) : null) ?? 1;
   div.innerHTML = `
     <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
       <b style="font-size:12px;">Stop Destination</b>
@@ -761,7 +870,7 @@ function addStopInputRow(stop = {}) {
     <input class="stop-name" placeholder="Destination name" value="${escapeHtml(stop.destination_name || stop.destination || '')}" required>
     <div class="form-row" style="margin-top:8px;">
       <input type="date" class="stop-date" value="${stop.arrival_date || ''}">
-      <input type="number" class="stop-nights" min="0" placeholder="Nights" value="${stop.nights ?? 1}">
+      <input type="number" class="stop-nights" min="0" placeholder="Nights" value="${Number.isNaN(parsedNights) ? 1 : parsedNights}">
     </div>
   `;
   container.appendChild(div);
@@ -821,7 +930,7 @@ async function openAuditDialog() {
 
   try {
     const res = await api("/admin/audit-logs?limit=40");
-    const logs = res.logs || [];
+    const logs = res.audit_logs || res.logs || [];
     if (!logs.length) {
       stream.innerHTML = '<p class="muted">No audit events recorded yet.</p>';
       return;
@@ -873,6 +982,7 @@ async function savePhoneNumber() {
     });
     if (state.user) {
       state.user.phone = res.phone;
+      localStorage.setItem("edith_user", JSON.stringify(state.user));
       sessionStorage.setItem("edith_user", JSON.stringify(state.user));
     }
     toast("Mobile number saved for automated SMS!");
@@ -968,7 +1078,10 @@ $("mobile-logout-btn")?.addEventListener("click", logout);
 // Navigation
 document.querySelectorAll(".nav-link").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
 document.querySelectorAll("[data-go]").forEach(b => b.addEventListener("click", () => showView(b.dataset.go)));
-$("refresh-btn")?.addEventListener("click", loadApp);
+$("refresh-btn")?.addEventListener("click", async () => {
+  await loadApp();
+  toast("Synced with database");
+});
 
 // Expense Form & Participants
 $("open-expense-modal")?.addEventListener("click", openExpenseModal);
@@ -1022,11 +1135,15 @@ $("pwd-toggle-visibility")?.addEventListener("change", (e) => {
 $("audit-btn")?.addEventListener("click", openAuditDialog);
 document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", () => $(b.dataset.close).close()));
 
-// Auto-restore session on page load
+// Auto-restore session on page load (localStorage persists across refreshes and tabs)
 (async () => {
-  const token = sessionStorage.getItem("edith_token");
-  const user = sessionStorage.getItem("edith_user");
+  const token = localStorage.getItem("edith_token") || sessionStorage.getItem("edith_token");
+  const user = localStorage.getItem("edith_user") || sessionStorage.getItem("edith_user");
   if (token && user) {
-    loginSuccess({ access_token: token, user: JSON.parse(user) });
+    try {
+      loginSuccess({ access_token: token, user: JSON.parse(user) });
+    } catch {
+      logout();
+    }
   }
 })();

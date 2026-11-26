@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="description" content="Private travel fund, multi-stop itinerary, and shared expense splitter.">
   <title>EDITH — Trip Manager</title>
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=2.2">
 </head>
 <body>
   <!-- AUTHENTICATION SCREEN -->
@@ -102,6 +102,10 @@
         </div>
       </header>
 
+      <div id="db-mode-banner" class="hidden" style="background:#141414;border:1px solid #383838;border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:#e5e5e5;display:flex;justify-content:space-between;align-items:center;gap:12px;">
+        <span id="db-mode-text">⚠ Temporary storage mode active.</span>
+      </div>
+
       <!-- TAB 1: OVERVIEW -->
       <section id="view-overview" class="view active-view">
         <div class="header-card">
@@ -194,8 +198,8 @@
               <button class="action-item" id="quick-action-password" type="button">
                 <span class="action-item-icon">◇</span>
                 <span class="action-item-text">
-                  <b>Change Password</b>
-                  <small>Update your login credentials securely</small>
+                  <b>Account &amp; Mobile SMS</b>
+                  <small>Update mobile number for SMS alerts &amp; password</small>
                 </span>
                 <span class="action-item-arrow">→</span>
               </button>
@@ -268,16 +272,16 @@
           </div>
         </article>
 
-        <!-- FUND SPENDING / DISBURSEMENTS LIST -->
+        <!-- FUND LEDGER LIST -->
         <article class="panel">
           <div class="panel-header">
             <div>
-              <span class="eyebrow-accent">FUND TRANSACTIONS</span>
-              <h3>Payments Made from the Fund</h3>
+              <span class="eyebrow-accent">FUND LEDGER</span>
+              <h3>Inflows &amp; Spending History</h3>
             </div>
           </div>
           <div id="fund-transactions-list" class="disbursement-list">
-            <p class="muted">No payments made from the fund yet.</p>
+            <p class="muted">No fund activity recorded yet.</p>
           </div>
         </article>
       </section>
@@ -338,6 +342,10 @@
               <h4>Suggested Debt Payments</h4>
               <div id="settlement-list">
                 <p class="muted">All settled up. No pending balances.</p>
+              </div>
+              <h4 style="margin-top:16px;">Recorded Settlements</h4>
+              <div id="recorded-settlements-list">
+                <p class="muted">No settlement records yet.</p>
               </div>
             </div>
           </article>
@@ -718,6 +726,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="js/app.js"></script>
+  <script src="js/app.js?v=2.2"></script>
 </body>
 </html>

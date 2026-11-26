@@ -70,6 +70,7 @@ def _format_iso(val: Any) -> Optional[str]:
 async def ensure_group_contributions(db, group: dict, specific_user_id: Optional[str] = None):
     """
     Ensures that 12-month contribution obligation records exist for all group members.
+    Uses a single batch read instead of per-month queries for fast SQLite/Supabase performance.
     """
     group_id_str = str(group["_id"])
     duration = group.get("duration_months", 12)
@@ -78,20 +79,24 @@ async def ensure_group_contributions(db, group: dict, specific_user_id: Optional
 
     if specific_user_id:
         user_ids = [specific_user_id]
+        existing_cursor = db.contributions.find({"group_id": group_id_str, "user_id": specific_user_id})
     else:
         cursor = db.memberships.find({"group_id": group_id_str})
         user_ids = [m["user_id"] async for m in cursor]
+        existing_cursor = db.contributions.find({"group_id": group_id_str})
 
+    existing_keys = {(c["user_id"], c["month_index"]) async for c in existing_cursor}
+    if len(existing_keys) >= len(user_ids) * duration and all(
+        (uid, m_idx) in existing_keys for uid in user_ids for m_idx in range(1, duration + 1)
+    ):
+        return
+
+    now = datetime.now(timezone.utc)
     for uid in user_ids:
         for m_idx in range(1, duration + 1):
-            due_dt = calculate_due_date(start_dt, m_idx)
-            cycle_str = due_dt.strftime("%b-%Y")
-            existing = await db.contributions.find_one({
-                "group_id": group_id_str,
-                "user_id": uid,
-                "month_index": m_idx,
-            })
-            if not existing:
+            if (uid, m_idx) not in existing_keys:
+                due_dt = calculate_due_date(start_dt, m_idx)
+                cycle_str = due_dt.strftime("%b-%Y")
                 await db.contributions.insert_one({
                     "group_id": group_id_str,
                     "user_id": uid,
@@ -108,7 +113,7 @@ async def ensure_group_contributions(db, group: dict, specific_user_id: Optional
                     "verified_by": None,
                     "rejection_reason": None,
                     "notes": "",
-                    "created_at": datetime.now(timezone.utc),
+                    "created_at": now,
                 })
 
 
@@ -117,7 +122,7 @@ async def get_kitty_balance_data(db, group_id_str: str) -> dict:
     verified_cursor = db.contributions.find({"group_id": group_id_str, "status": "verified"})
     total_verified_contributions = 0
     async for c in verified_cursor:
-        total_verified_contributions += c.get("amount_due", 0)
+        total_verified_contributions += c.get("amount_paid") or c.get("amount_due") or c.get("amount") or 0
 
     tx_cursor = db.kitty_transactions.find({"group_id": group_id_str})
     total_disbursements = 0
@@ -215,6 +220,9 @@ async def get_my_contributions(group_code: str, user=Depends(get_current_user)):
     async for c in cursor:
         items.append({
             "id": str(c["_id"]),
+            "user_id": c["user_id"],
+            "user_name": user.get("name", "Member"),
+            "member_name": user.get("name", "Member"),
             "month_index": c["month_index"],
             "cycle_month": c.get("cycle_month"),
             "due_date": _format_date(c.get("due_date")),
@@ -248,10 +256,12 @@ async def get_all_contributions(group_code: str, admin=Depends(require_admin)):
 
     items = []
     async for c in cursor:
+        m_name = name_map.get(c["user_id"], "Member")
         items.append({
             "id": str(c["_id"]),
             "user_id": c["user_id"],
-            "user_name": name_map.get(c["user_id"], "Member"),
+            "user_name": m_name,
+            "member_name": m_name,
             "month_index": c["month_index"],
             "cycle_month": c.get("cycle_month"),
             "due_date": _format_date(c.get("due_date")),
@@ -370,6 +380,7 @@ async def verify_contribution_payment(
         {"_id": c["_id"]},
         {"$set": {
             "status": "verified",
+            "amount_paid": c["amount_due"],
             "verified_at": now,
             "verified_by": str(admin["_id"]),
         }},
@@ -453,6 +464,11 @@ async def admin_record_collection(
     })
 
     if c:
+        if c.get("status") == "verified":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Month {payload.month_index} payment for {member_name} is already verified.",
+            )
         await db.contributions.update_one(
             {"_id": c["_id"]},
             {"$set": {
@@ -492,10 +508,13 @@ async def admin_record_collection(
     tx_doc = {
         "group_id": str(group["_id"]),
         "type": "contribution_inflow",
+        "transaction_type": "contribution_credit",
         "amount": amt,
+        "category": "monthly_contribution",
         "description": f"Month {payload.month_index} savings received from {member_name} ({payload.payment_mode})",
         "recipient_name": member_name,
         "created_by": str(admin["_id"]),
+        "authorized_by": str(admin["_id"]),
         "created_at": now,
         "balance_after": 0,
         "reference_id": contrib_id,

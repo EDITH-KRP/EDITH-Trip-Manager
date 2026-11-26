@@ -214,6 +214,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Disable aggressive HTTP caching on API responses and HTML/JS so refreshes always show live database values
+@app.middleware("http")
+async def no_cache_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith(("/api", "/js", "/css")) or request.url.path == "/":
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 # Cloudflare Zero Trust / Access Middleware
 @app.middleware("http")
 async def cloudflare_access_middleware(request: Request, call_next):
@@ -275,6 +285,8 @@ async def health():
         "status": "healthy" if db_ok else "degraded",
         "service": settings.app_name,
         "database": "supabase_postgresql" if db.is_supabase else "local_sqlite",
+        "is_supabase": db.is_supabase,
+        "environment": settings.environment,
         "database_connected": db_ok,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -282,9 +294,13 @@ async def health():
 
 @app.get("/api/v1/info")
 async def info():
+    db = get_database()
     return {
         "application": settings.app_name,
         "version": "2.0.0",
-        "database": "Supabase PostgreSQL" if get_database().is_supabase else "Local SQLite (data/edith.db)",
+        "database": "Supabase PostgreSQL" if db.is_supabase else "Local SQLite (data/edith.db)",
+        "database_mode": "supabase_postgresql" if db.is_supabase else "local_sqlite",
+        "is_supabase": db.is_supabase,
+        "environment": settings.environment,
         "docs": "/docs",
     }

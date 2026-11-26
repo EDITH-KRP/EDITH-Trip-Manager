@@ -9,7 +9,6 @@ from typing import Any, Dict, List, Optional, Union
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.pool import NullPool
 from app.config import settings
 
 logger = logging.getLogger("edith.database")
@@ -321,6 +320,7 @@ class DatabaseManager:
         self.engine = None
         self.is_supabase = False
         self.url = ""
+        self.connection_error = None
         self._collections = {}
 
     def _get_collection(self, name: str) -> TableCollection:
@@ -352,6 +352,7 @@ class DatabaseManager:
 
     def connect(self):
         db_url = settings.supabase_db_url or settings.database_url
+        self.connection_error = None
         if db_url and db_url.strip():
             url = db_url.strip()
             # PostgreSQL URL normalizations for SQLAlchemy
@@ -359,16 +360,17 @@ class DatabaseManager:
                 url = "postgresql+psycopg2://" + url[len("postgres://"):]
             elif url.startswith("postgresql://"):
                 url = "postgresql+psycopg2://" + url[len("postgresql://"):]
-            if "supabase.co" in url and "sslmode" not in url:
+            if ("supabase.co" in url or "supabase.com" in url) and "sslmode" not in url:
                 sep = "&" if "?" in url else "?"
                 url = f"{url}{sep}sslmode=require"
             try:
                 self.engine = create_engine(
                     url,
                     pool_pre_ping=True,
-                    pool_size=10,
-                    max_overflow=20,
-                    connect_args={"connect_timeout": 3},
+                    pool_size=5,
+                    max_overflow=10,
+                    pool_recycle=300,
+                    connect_args={"connect_timeout": 10},
                 )
                 # Test connection
                 with self.engine.connect() as conn:
@@ -381,6 +383,9 @@ class DatabaseManager:
                 self._init_tables()
                 return
             except Exception as exc:
+                # Store brief safe error message without exposing credentials
+                err_line = str(exc).split("\n")[0][:180]
+                self.connection_error = err_line
                 print("\n" + "="*70)
                 print(f"⚠️ [Database Warning] Failed to connect to Supabase ({exc}).")
                 print("  Falling back to local SQLite database...")
@@ -392,9 +397,14 @@ class DatabaseManager:
         url = f"sqlite:///{sqlite_path}"
         self.engine = create_engine(
             url,
-            poolclass=NullPool,
+            pool_size=5,
+            max_overflow=10,
             connect_args={"check_same_thread": False, "timeout": 20},
         )
+        with self.engine.begin() as conn:
+            conn.execute(text("PRAGMA journal_mode=WAL"))
+            conn.execute(text("PRAGMA synchronous=NORMAL"))
+            conn.execute(text("PRAGMA busy_timeout=10000"))
         self.is_supabase = False
         self.url = url
         print("\n" + "="*70)
@@ -494,6 +504,7 @@ class DatabaseManager:
                 group_id VARCHAR(64) NOT NULL,
                 type VARCHAR(32) NOT NULL DEFAULT 'inflow',
                 transaction_type VARCHAR(64),
+                adjustment_type VARCHAR(32),
                 amount INTEGER NOT NULL,
                 category VARCHAR(64),
                 description {text_type} NOT NULL,
@@ -604,6 +615,7 @@ class DatabaseManager:
 
         for col_def in [
             "transaction_type VARCHAR(64)",
+            "adjustment_type VARCHAR(32)",
             "category VARCHAR(64)",
             "authorized_by VARCHAR(64)",
             "recipient VARCHAR(120)",
