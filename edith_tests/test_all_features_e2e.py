@@ -67,6 +67,8 @@ from app.routes.expenses import (
 )
 from app.routes.admin import admin_list_audit_logs
 from app.server import resolve_worker_count
+from app.services.notifications import send_notification, resolve_sms_provider, format_indian_e164
+from app.config import settings as app_settings
 from fastapi import HTTPException
 
 # Test reporter helper
@@ -1007,6 +1009,73 @@ async def run_all_feature_tests():
             and boot["fund_summary"]["fund_collected"] == 10000,
             "Single-call /bootstrap returns full synchronized state cleanly",
         )
+
+        # 6. Free SMS Providers (TextBee Android SIM, SMS Gate & Telegram Bot Dispatch)
+        runner.check(format_indian_e164("98765-43210") == "+919876543210" and format_indian_e164("123") is None, "E.164 Indian mobile normalizer works cleanly")
+        captured_calls = []
+        orig_urlopen = urllib.request.urlopen
+
+        class _FakeResp:
+            def __init__(self, body): self._b = body.encode()
+            def read(self): return self._b
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def _mock_urlopen(req, timeout=8):
+            captured_calls.append({"url": req.full_url, "headers": dict(req.headers), "body": json.loads(req.data.decode())})
+            return _FakeResp('{"id": "mock_ok", "ok": true, "result": {"message_id": 99}}')
+
+        saved_cfg = (
+            app_settings.sms_enabled,
+            app_settings.sms_provider,
+            app_settings.textbee_api_key,
+            app_settings.sms_gate_username,
+            app_settings.sms_gate_password,
+            app_settings.telegram_bot_token,
+            app_settings.telegram_chat_id,
+        )
+        try:
+            urllib.request.urlopen = _mock_urlopen
+            app_settings.sms_enabled = True
+            app_settings.sms_provider = "auto"
+            app_settings.textbee_api_key = "tb_free_key"
+            runner.check(resolve_sms_provider() == "textbee", "Auto-provider prioritizes free TextBee key")
+            await send_notification(db, pa_id, "9876543210", "EDT_REMINDER_01", {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"})
+
+            app_settings.textbee_api_key = ""
+            app_settings.sms_gate_username = "sguser"
+            app_settings.sms_gate_password = "sgpass"
+            runner.check(resolve_sms_provider() == "smsgate", "Auto-provider switches to free Android SMS Gate")
+            await send_notification(db, pa_id, "9876543210", "EDT_REMINDER_01", {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"})
+
+            app_settings.sms_gate_username = ""
+            app_settings.sms_gate_password = ""
+            app_settings.telegram_bot_token = "bot_tok"
+            app_settings.telegram_chat_id = "-100123"
+            runner.check(resolve_sms_provider() == "telegram", "Auto-provider switches cleanly to free Telegram Bot")
+            await send_notification(db, pa_id, "9876543210", "EDT_REMINDER_01", {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"})
+
+            runner.check(
+                len(captured_calls) == 3
+                and "textbee.dev" in captured_calls[0]["url"]
+                and captured_calls[0]["body"]["recipients"] == ["+919876543210"]
+                and "api.sms-gate.app" in captured_calls[1]["url"]
+                and captured_calls[1]["body"]["phoneNumbers"] == ["+919876543210"]
+                and "api.telegram.org" in captured_calls[2]["url"]
+                and captured_calls[2]["body"]["chat_id"] == "-100123",
+                "Verified exact HTTP payloads for free TextBee, SMS Gate, and Telegram dispatchers",
+            )
+        finally:
+            urllib.request.urlopen = orig_urlopen
+            (
+                app_settings.sms_enabled,
+                app_settings.sms_provider,
+                app_settings.textbee_api_key,
+                app_settings.sms_gate_username,
+                app_settings.sms_gate_password,
+                app_settings.telegram_bot_token,
+                app_settings.telegram_chat_id,
+            ) = saved_cfg
 
     # =====================================================================
     # FEATURE 10: LIVE HTTP PERSISTENCE ACROSS SERVER RESTART & REFRESH

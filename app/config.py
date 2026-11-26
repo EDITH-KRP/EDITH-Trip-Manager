@@ -31,8 +31,17 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
 
-    # Indian DLT SMS Gateway Configuration
+    # Notification / SMS / WhatsApp / Telegram Gateways
+    # Providers: "auto", "textbee" (free Android SIM), "smsgate" (free Android SIM), "telegram" (free bot), "fast2sms", "simulation"
     sms_enabled: bool = False
+    sms_provider: str = "auto"
+    textbee_api_key: str = ""
+    textbee_device_id: str = ""
+    sms_gate_username: str = ""
+    sms_gate_password: str = ""
+    sms_gate_url: str = "https://api.sms-gate.app/3rdparty/v1/messages"
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
     sms_gateway_url: str = "https://www.fast2sms.com/dev/bulkV2"
     sms_gateway_api_key: str = ""
     sms_sender_id: str = "EDTTRP"

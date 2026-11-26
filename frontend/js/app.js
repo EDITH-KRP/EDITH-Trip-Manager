@@ -295,11 +295,17 @@ function renderFund() {
             ? '<span class="badge-pending">Rejected</span>'
             : '<span class="badge-pending">Pending</span>';
 
-      // Admin fast 1-click verify/revert or member submit action
+      // Admin fast 1-click verify/revert/WhatsApp or member submit action
       let actionBtn = "";
       const isOwner = !c.user_id || c.user_id === state.user?.id;
+      const displayName = c.member_name || c.user_name || "Member";
       if (isAdmin && !isPaid) {
-        actionBtn = `<button class="secondary-btn btn-sm" onclick="directVerifyContribution('${c.id}')">✓ Mark Paid</button>`;
+        actionBtn = `
+          <div style="display:flex;gap:4px;">
+            <button class="secondary-btn btn-sm" onclick="openWhatsAppFundReminder('${c.user_id || ''}', '${escapeHtml(displayName)}', ${c.month_index}, ${c.amount_due || 2000})" title="Free WhatsApp Reminder">WA</button>
+            <button class="secondary-btn btn-sm" onclick="directVerifyContribution('${c.id}')">✓ Mark Paid</button>
+          </div>
+        `;
       } else if (isAdmin && isPaid) {
         actionBtn = `<button class="secondary-btn btn-sm" onclick="revertContribution('${c.id}')" title="Undo mistakenly recorded payment">↺ Revert</button>`;
       } else if (!isPaid && !isSubmitted && isOwner) {
@@ -307,10 +313,9 @@ function renderFund() {
         actionBtn = `<button class="secondary-btn btn-sm" onclick="openFundSubmitModal('${c.id}', ${c.month_index}, ${c.amount_due})">${label}</button>`;
       }
 
-      const displayName = c.member_name || c.user_name;
-      const memberName = (state.showAllMembersSchedule && displayName)
-        ? `<span class="contrib-member-name">${escapeHtml(displayName)}</span>`
-        : "";
+      const memberName = (state.showAllMembersSchedule && c.member_name)
+        ? `<span class="contrib-member-name">${escapeHtml(c.member_name)}</span>`
+        : (state.showAllMembersSchedule && c.user_name ? `<span class="contrib-member-name">${escapeHtml(c.user_name)}</span>` : "");
 
       const footerNote = isRejected && c.rejection_reason
         ? `Rejected: ${escapeHtml(c.rejection_reason)}`
@@ -613,8 +618,9 @@ function renderExpenses(balData = state._lastBalancesData || {}) {
       return `
         <div class="settle-item">
           <span><b>${escapeHtml(fromName)}</b> pays <b>${escapeHtml(toName)}</b></span>
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div style="display:flex;align-items:center;gap:6px;">
             <strong class="negative-text">${money(s.amount)}</strong>
+            <button class="secondary-btn btn-sm" onclick="openWhatsAppDebtReminder('${s.from_user_id}', '${escapeHtml(fromName)}', '${escapeHtml(toName)}', ${s.amount})" title="Free WhatsApp Reminder">WA</button>
             <button class="settle-btn" onclick="openSettleModal('${s.from_user_id}', '${s.to_user_id}', ${s.amount}, '${escapeHtml(fromName)}', '${escapeHtml(toName)}')">Settle</button>
           </div>
         </div>
@@ -1619,8 +1625,52 @@ $("add-stop-btn")?.addEventListener("click", () => addStopInputRow());
 $("trip-form")?.addEventListener("submit", submitTripPlan);
 
 // Password Change & Crew SMS Roster
+function buildWhatsAppUrl(userId, messageText) {
+  const mem = state.members.find(m => m.id === userId);
+  const digits = String(mem?.phone || "").replace(/\D/g, "").slice(-10);
+  const target = digits.length === 10 ? `91${digits}` : "";
+  return `https://wa.me/${target}?text=${encodeURIComponent(messageText)}`;
+}
+
+window.openWhatsAppFundReminder = function(userId, memberName, monthIndex, amount) {
+  const holder = state.group?.custody_holder_name || "Prajwal";
+  const msg = `EDITH Trip Fund: Hi ${memberName}, gentle reminder for Month ${monthIndex} contribution of Rs ${amount}. Please send via UPI/GPay to ${holder}.`;
+  window.open(buildWhatsAppUrl(userId, msg), "_blank", "noopener");
+};
+
+window.openWhatsAppDebtReminder = function(fromUserId, fromName, toName, amount) {
+  const msg = `EDITH Split Expenses: Hi ${fromName}, your pending settlement is Rs ${amount} to ${toName}. Let's settle via UPI when free.`;
+  window.open(buildWhatsAppUrl(fromUserId, msg), "_blank", "noopener");
+};
+
+function shareFundWhatsAppSummary() {
+  const fs = state.fundSummary || {};
+  const list = (state.user?.role === "admin" && state.allContributions.length) ? state.allContributions : state.myContributions;
+  const pendingM1 = list.filter(c => c.status !== "verified").slice(0, 6).map(c => `- ${c.member_name || c.user_name}: Month ${c.month_index} (Rs ${c.amount_due})`).join("\n");
+  const msg = [
+    `EDITH Trip Fund Update (${state.groupCode})`,
+    `Collected: ${money(fs.fund_collected || 0)} / ${money(fs.fund_target || 96000)}`,
+    `Available Balance: ${money(fs.kitty_balance ?? 0)}`,
+    pendingM1 ? `\nNext Pending:\n${pendingM1}` : "\nAll scheduled contributions paid!",
+  ].join("\n");
+  window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+}
+
+function shareExpensesWhatsAppSummary() {
+  const sug = state._lastBalancesData?.suggested_settlements || [];
+  const lines = sug.map(s => `- ${s.from_name} pays ${s.to_name}: Rs ${s.amount}`).join("\n");
+  const msg = [
+    `EDITH Split Expenses (${state.groupCode})`,
+    `Total Shared Spending: ${$("expense-total")?.textContent || "₹0"}`,
+    lines ? `\nSettle Up:\n${lines}` : "\nEveryone is settled up!",
+  ].join("\n");
+  window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+}
+
 $("open-password-btn")?.addEventListener("click", openPasswordModal);
 $("manage-phones-btn")?.addEventListener("click", openPasswordModal);
+$("share-fund-wa-btn")?.addEventListener("click", shareFundWhatsAppSummary);
+$("share-expenses-wa-btn")?.addEventListener("click", shareExpensesWhatsAppSummary);
 $("sidebar-password-btn")?.addEventListener("click", openPasswordModal);
 $("quick-action-password")?.addEventListener("click", openPasswordModal);
 $("sidebar-profile-card")?.addEventListener("click", openPasswordModal);

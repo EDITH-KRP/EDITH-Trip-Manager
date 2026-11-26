@@ -1,13 +1,14 @@
 import asyncio
+import base64
+import json
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
-import urllib.request
-import json
 
 from app.config import settings
 
-# Approved Indian TRAI DLT Templates
+# Approved Indian TRAI DLT / Message Templates
 DLT_TEMPLATES = {
     "EDT_REMINDER_01": {
         "template_id": "1107168920192837461",
@@ -36,6 +37,48 @@ DLT_TEMPLATES = {
 }
 
 
+def format_indian_e164(phone: Optional[str]) -> Optional[str]:
+    """Extracts last 10 digits and returns E.164 +91XXXXXXXXXX format."""
+    if not phone:
+        return None
+    digits = "".join(filter(str.isdigit, str(phone)))[-10:]
+    if len(digits) != 10:
+        return None
+    return f"+91{digits}"
+
+
+def resolve_sms_provider() -> str:
+    """Determines active notification provider (supports free Android SIM gateways & Telegram)."""
+    mode = (settings.sms_provider or "auto").strip().lower()
+    if mode != "auto":
+        return mode
+    if settings.textbee_api_key:
+        return "textbee"
+    if settings.sms_gate_username and settings.sms_gate_password:
+        return "smsgate"
+    if settings.sms_gateway_api_key and settings.sms_gateway_api_key != "your_dlt_sms_api_key_here":
+        return "fast2sms"
+    if settings.telegram_bot_token and settings.telegram_chat_id:
+        return "telegram"
+    return "simulation"
+
+
+async def _post_json(url: str, payload: dict[str, Any], hdrs: dict[str, str]) -> dict[str, Any]:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", **hdrs},
+        method="POST",
+    )
+
+    def _send():
+        with urllib.request.urlopen(req, timeout=8) as response:
+            raw = response.read().decode("utf-8")
+            return json.loads(raw) if raw else {"ok": True}
+
+    return await asyncio.to_thread(_send)
+
+
 async def send_notification(
     db: Any,
     recipient_user_id: str,
@@ -44,8 +87,9 @@ async def send_notification(
     variables: dict[str, Any],
 ) -> dict:
     """
-    Constructs a DLT-compliant SMS message, logs it into the notifications collection,
-    and dispatches via the configured SMS gateway (or simulation mode in dev).
+    Constructs a notification message, logs it in notifications table, and dispatches
+    via configured free Android SIM SMS (TextBee / SMS Gate), free Telegram Bot, Fast2SMS,
+    or simulation fallback.
     """
     tmpl = DLT_TEMPLATES.get(template_name)
     if not tmpl:
@@ -60,57 +104,94 @@ async def send_notification(
     provider_id = f"SIM-{notification_id[:8]}"
     dispatch_status = "delivered"
     error_detail = None
+    channel = "sms"
 
-    # Real SMS dispatch if enabled
-    if settings.sms_enabled and settings.sms_gateway_api_key and phone_number:
+    provider = resolve_sms_provider()
+    e164_phone = format_indian_e164(phone_number)
+    ten_digit = e164_phone[-10:] if e164_phone else None
+
+    if settings.sms_enabled and provider != "simulation":
         try:
-            clean_phone = "".join(filter(str.isdigit, phone_number))[-10:]
-            
-            # If DLT entity is configured use DLT route; otherwise use Fast2SMS Quick route (route: "q")
-            if settings.sms_entity_id:
-                payload_data = {
-                    "route": "dlt",
-                    "sender_id": settings.sms_sender_id,
-                    "message": tmpl["template_id"],
-                    "variables_values": "|".join(str(v) for v in variables.values()),
-                    "flash": 0,
-                    "numbers": clean_phone,
-                }
-            else:
-                payload_data = {
-                    "route": "q",
+            if provider == "textbee" and settings.textbee_api_key and e164_phone:
+                body: dict[str, Any] = {
+                    "recipients": [e164_phone],
                     "message": message_body,
-                    "language": "english",
-                    "flash": 0,
-                    "numbers": clean_phone,
                 }
-
-            req = urllib.request.Request(
-                settings.sms_gateway_url,
-                data=json.dumps(payload_data).encode("utf-8"),
-                headers={
-                    "authorization": settings.sms_gateway_api_key,
-                    "Content-Type": "application/json",
-                },
-                method="POST",
-            )
-            def _dispatch():
-                with urllib.request.urlopen(req, timeout=8) as response:
-                    return json.loads(response.read().decode())
-            resp_json = await asyncio.to_thread(_dispatch)
-            provider_id = resp_json.get("request_id", provider_id)
-            dispatch_status = "sent"
-            print(f"[SMS Gateway] Dispatched to {clean_phone}: {resp_json}")
+                if settings.textbee_device_id:
+                    body["deviceId"] = settings.textbee_device_id
+                resp = await _post_json(
+                    "https://api.textbee.dev/api/v1/gateway/send-sms",
+                    body,
+                    {"x-api-key": settings.textbee_api_key},
+                )
+                provider_id = str(resp.get("data", {}).get("_id") or resp.get("id") or f"TB-{notification_id[:8]}")
+                dispatch_status = "sent"
+            elif provider == "smsgate" and settings.sms_gate_username and settings.sms_gate_password and e164_phone:
+                creds = base64.b64encode(f"{settings.sms_gate_username}:{settings.sms_gate_password}".encode()).decode()
+                resp = await _post_json(
+                    settings.sms_gate_url,
+                    {"textMessage": {"text": message_body}, "phoneNumbers": [e164_phone]},
+                    {"Authorization": f"Basic {creds}"},
+                )
+                provider_id = str(resp.get("id") or f"SG-{notification_id[:8]}")
+                dispatch_status = "sent"
+            elif provider == "fast2sms" and settings.sms_gateway_api_key and ten_digit:
+                if settings.sms_entity_id:
+                    payload_data = {
+                        "route": "dlt",
+                        "sender_id": settings.sms_sender_id,
+                        "message": tmpl["template_id"],
+                        "variables_values": "|".join(str(v) for v in variables.values()),
+                        "flash": 0,
+                        "numbers": ten_digit,
+                    }
+                else:
+                    payload_data = {
+                        "route": "q",
+                        "message": message_body,
+                        "language": "english",
+                        "flash": 0,
+                        "numbers": ten_digit,
+                    }
+                resp = await _post_json(
+                    settings.sms_gateway_url,
+                    payload_data,
+                    {"authorization": settings.sms_gateway_api_key},
+                )
+                provider_id = str(resp.get("request_id") or f"F2S-{notification_id[:8]}")
+                dispatch_status = "sent"
+            elif provider == "telegram" and settings.telegram_bot_token and settings.telegram_chat_id:
+                channel = "telegram"
+                resp = await _post_json(
+                    f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
+                    {"chat_id": settings.telegram_chat_id, "text": message_body},
+                    {},
+                )
+                provider_id = f"TG-{resp.get('result', {}).get('message_id', notification_id[:8])}"
+                dispatch_status = "sent"
+            elif ten_digit:
+                print(f"[SMS Simulation] Sent to +91-{ten_digit}: {message_body}")
         except Exception as exc:
             dispatch_status = "failed"
             error_detail = str(exc)
-            print(f"[SMS Dispatch Error] {exc}")
-    elif phone_number:
-        clean_phone = "".join(filter(str.isdigit, phone_number))[-10:]
-        print(f"[SMS Simulation] Sent to +91-{clean_phone}: {message_body}")
+            print(f"[{provider} Dispatch Error] {exc}")
+    elif ten_digit:
+        print(f"[SMS Simulation] Sent to +91-{ten_digit}: {message_body}")
+
+    # Optional mirror to Telegram group if SMS ran via SIM gateway and Telegram bot is also configured
+    if settings.sms_enabled and provider in ("textbee", "smsgate") and settings.telegram_bot_token and settings.telegram_chat_id:
+        try:
+            await _post_json(
+                f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
+                {"chat_id": settings.telegram_chat_id, "text": message_body},
+                {},
+            )
+        except Exception:
+            pass
 
     doc = {
         "recipient_user_id": str(recipient_user_id),
+        "channel": channel,
         "recipient_phone": phone_number,
         "phone_number": phone_number,
         "template_name": template_name,

@@ -231,6 +231,7 @@
             <p class="muted">Monthly savings contributions from all 4 members (₹2,000/month each).</p>
           </div>
           <div class="section-actions">
+            <button id="share-fund-wa-btn" class="secondary-btn" title="1-click Free WhatsApp Summary">WhatsApp Update</button>
             <button id="manage-phones-btn" class="secondary-btn hidden" title="Manage Crew Mobile Numbers">Crew Phones</button>
             <button id="send-sms-reminders-btn" class="secondary-btn hidden" title="Automated SMS: send payment reminders to members with pending contributions">Send SMS Reminders</button>
             <button id="admin-collect-btn" class="primary-btn hidden">＋ Record Member Payment</button>
@@ -295,7 +296,10 @@
             <h1>Split Expenses</h1>
             <p class="muted">Log personal out-of-pocket expenses and settle up with your crew.</p>
           </div>
-          <button id="open-expense-modal" class="primary-btn">＋ Add Expense</button>
+          <div class="section-actions">
+            <button id="share-expenses-wa-btn" class="secondary-btn" title="1-click Free WhatsApp Balances Summary">WhatsApp Split</button>
+            <button id="open-expense-modal" class="primary-btn">＋ Add Expense</button>
+          </div>
         </div>
 
         <div class="stats-row three">
@@ -860,6 +864,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="js/app.js?v=2.3"></script>
+  <script src="js/app.js?v=2.4"></script>
 </body>
 </html>

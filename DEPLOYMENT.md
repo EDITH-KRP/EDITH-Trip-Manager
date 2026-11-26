@@ -134,28 +134,37 @@ Both Render's free tier (spins down after 15 min inactivity) and Supabase's free
 
 ---
 
-## 📲 Part 4: Automated SMS Reminders & Alerts
+## 📲 Part 4: Free SMS, WhatsApp & Automated Reminders ($0 Options)
 
-Crew members receive automated SMS alerts for pending monthly savings, payment verifications, expense shares, and itinerary changes.
+Crew members receive payment reminders, verifications, expense shares, and itinerary updates via **100% free WhatsApp**, **free Android SIM SMS**, or **Telegram**:
 
-### Supported Gateway: Fast2SMS (India Quick SMS & DLT)
-1. Sign up on [https://www.fast2sms.com](https://www.fast2sms.com).
-2. Grab your API Key from **Settings → Dev API**.
-3. **Quick SMS Route (No DLT paperwork needed):**
-   - Complete at least **₹100 wallet recharge** on Fast2SMS and toggle **Quick API Access** ON in your Fast2SMS dashboard.
-   - Leave `SMS_ENTITY_ID` blank in Render.
-   - Note: Quick route delivers 24×7 to DND & non-DND Indian numbers using numeric/international sender ID (~₹7/SMS).
-4. **TRAI DLT Route (~₹0.25/SMS with brand ID `EDTTRP`):**
-   - Register Principal Entity, Header (`EDTTRP`), and templates on a DLT portal (Vilpower/Smartping/Jio TrueConnect), then set `SMS_ENTITY_ID` and `SMS_SENDER_ID`.
-5. Add environment variables in Render:
-   - `SMS_ENABLED` = `true`
-   - `SMS_GATEWAY_API_KEY` = `your_fast2sms_api_key`
-6. *Simulation Mode:* When `SMS_ENABLED=false` or no API key is set, the system simulates SMS delivery in logs and records notifications in Postgres.
+### Option 1: 1-Click WhatsApp Reminders & Group Shares (₹0 Forever, Zero Setup)
+- Already built into the web app UI!
+- Click **WhatsApp Update** inside **Trip Fund**, **WhatsApp Split** inside **Split Expenses**, or the **WA** button next to any member's pending dues/debt.
+- Opens WhatsApp pre-filled with the exact amount and member name—works immediately on mobile & desktop with zero API keys or Business accounts.
 
-### Triggering & Managing SMS Numbers:
-- **Admin Crew Phone Roster:** Admin Prajwal can click **Crew Phones** inside **Trip Fund** (or **Account & Security**) to add/update mobile numbers for Prajwal, Parichay, Srujan, and Nitish in one place.
-- **Automatic Daily Background Check:** Cluster-coordinated background worker sends reminders once per day without duplicating across load-balanced workers (`pg_advisory_xact_lock`).
-- **Admin 1-Click Trigger:** Click **Send SMS Reminders** inside **Trip Fund**.
+### Option 2: 100% Free Automated Real SMS via Your Android SIM
+If you have an Indian Jio/Airtel/Vi SIM with daily free SMS (100/day), pick **either** free Android bridge:
+- **A) TextBee (300 Free SMS/month forever, 50/day, no credit card):**
+  1. Sign up at [https://textbee.dev](https://textbee.dev) and install the TextBee Android app on your phone.
+  2. Grab your API Key & optional Device ID.
+  3. Set in Render: `SMS_ENABLED=true`, `SMS_PROVIDER=auto`, `TEXTBEE_API_KEY=<key>`, `TEXTBEE_DEVICE_ID=<id>`.
+- **B) SMS Gate (`sms-gate.app` — Open Source, uses your Jio/Airtel SIM directly):**
+  1. Install **SMS Gateway for Android** (`capcom6`) and enable **Cloud Server** mode in the app (auto-generates username & password without registration).
+  2. Set in Render: `SMS_ENABLED=true`, `SMS_PROVIDER=auto`, `SMS_GATE_USERNAME=<user>`, `SMS_GATE_PASSWORD=<pass>`.
+
+### Option 3: Free Automated Crew Group Alerts via Telegram Bot (₹0 Unlimited)
+1. Create a bot via `@BotFather` on Telegram and add it to your crew group chat.
+2. Set in Render: `SMS_ENABLED=true`, `TELEGRAM_BOT_TOKEN=<token>`, `TELEGRAM_CHAT_ID=<chat_id>`.
+
+### Option 4 (Optional Paid Carrier Gateway): Fast2SMS India
+- **Quick SMS Route (`route=q`, no DLT paperwork):** Needs ₹100+ wallet recharge + **Quick API Access** enabled (~₹7/SMS). Leave `SMS_ENTITY_ID` blank.
+- **DLT Route (~₹0.25/SMS):** Needs TRAI DLT `SMS_ENTITY_ID`, `SMS_SENDER_ID`, and approved template IDs.
+
+### Managing Crew Numbers & Triggers:
+- **Admin Crew Phone Roster:** Admin Prajwal clicks **Crew Phones** inside **Trip Fund** (or **Account & Security**) to save all 4 members' 10-digit numbers cleanly.
+- **Daily Background Automation:** Cluster-coordinated worker (`pg_advisory_xact_lock`) checks daily without duplicate sends across load-balanced workers.
+- **Manual Send Button:** Click **Send SMS Reminders** inside **Trip Fund**.
 
 ---
 
