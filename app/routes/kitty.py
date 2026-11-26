@@ -9,6 +9,7 @@ from app.schemas import (
     KittyDisbursementCreate,
     KittyReconcileRequest,
     AdminCollectPayment,
+    RevertReasonRequest,
 )
 from app.services.audit import record_audit_log
 from app.services.notifications import send_notification
@@ -92,17 +93,19 @@ async def ensure_group_contributions(db, group: dict, specific_user_id: Optional
         return
 
     now = datetime.now(timezone.utc)
+    to_insert = []
     for uid in user_ids:
         for m_idx in range(1, duration + 1):
             if (uid, m_idx) not in existing_keys:
                 due_dt = calculate_due_date(start_dt, m_idx)
                 cycle_str = due_dt.strftime("%b-%Y")
-                await db.contributions.insert_one({
+                to_insert.append({
                     "group_id": group_id_str,
                     "user_id": uid,
                     "month_index": m_idx,
                     "cycle_month": cycle_str,
                     "due_date": due_dt,
+                    "amount": monthly_amt,
                     "amount_due": monthly_amt,
                     "amount_paid": 0,
                     "utr_reference": None,
@@ -115,6 +118,8 @@ async def ensure_group_contributions(db, group: dict, specific_user_id: Optional
                     "notes": "",
                     "created_at": now,
                 })
+    if to_insert:
+        await db.contributions.insert_many(to_insert)
 
 
 async def get_kitty_balance_data(db, group_id_str: str) -> dict:
@@ -128,6 +133,8 @@ async def get_kitty_balance_data(db, group_id_str: str) -> dict:
     total_disbursements = 0
     total_adjustments = 0
     async for tx in tx_cursor:
+        if tx.get("status") == "reversed":
+            continue
         if tx.get("transaction_type") == "disbursement":
             total_disbursements += tx.get("amount", 0)
         elif tx.get("transaction_type") == "adjustment":
@@ -600,6 +607,103 @@ async def reject_contribution_payment(
     return {"message": "Contribution marked as rejected", "reason": payload.reason}
 
 
+@router.post("/contributions/{contribution_id}/revert")
+async def revert_contribution_payment(
+    group_code: str,
+    contribution_id: str,
+    payload: RevertReasonRequest | None = None,
+    admin=Depends(require_admin),
+):
+    """
+    Admin reverts a mistakenly verified contribution back to pending, updating
+    the fund balance and preserving an immutable reversal entry in the ledger.
+    """
+    if admin.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Administrator access required")
+    db = get_database()
+    group = await _get_member_group(db, group_code, admin)
+    if not ObjectId.is_valid(contribution_id):
+        raise HTTPException(status_code=400, detail="Invalid contribution ID")
+
+    group_id_str = str(group["_id"])
+    c = await db.contributions.find_one({"_id": ObjectId(contribution_id), "group_id": group_id_str})
+    if not c:
+        raise HTTPException(status_code=404, detail="Contribution record not found")
+    if c.get("status") != "verified":
+        raise HTTPException(status_code=400, detail="Only verified payments can be reverted")
+
+    reason = payload.reason.strip() if payload and payload.reason else "Reverted mistakenly recorded payment"
+    reverted_amt = c.get("amount_paid") or c.get("amount_due") or c.get("amount") or group.get("monthly_contribution", 2000)
+    default_amt = group.get("monthly_contribution", 2000)
+    now = datetime.now(timezone.utc)
+
+    member = await db.users.find_one({"_id": ObjectId(c["user_id"])})
+    member_name = member.get("name", "Member") if member else "Member"
+
+    await db.contributions.update_one(
+        {"_id": c["_id"]},
+        {"$set": {
+            "status": "pending",
+            "amount": default_amt,
+            "amount_due": default_amt,
+            "amount_paid": 0,
+            "utr_reference": None,
+            "payment_date": None,
+            "submitted_at": None,
+            "verified_at": None,
+            "verified_by": None,
+            "rejection_reason": None,
+            "notes": f"Reverted: {reason}",
+        }},
+    )
+
+    # Mark original inflow ledger rows for this contribution as reversed and log audit reversal row
+    await db.kitty_transactions.update_many(
+        {"group_id": group_id_str, "reference_id": str(c["_id"]), "status": {"$ne": "reversed"}},
+        {"$set": {
+            "status": "reversed",
+            "reversed_by": str(admin["_id"]),
+            "reversed_at": now,
+            "reversal_reason": reason,
+        }},
+    )
+    await db.kitty_transactions.insert_one({
+        "group_id": group_id_str,
+        "type": "contribution_reversal",
+        "transaction_type": "contribution_reversal",
+        "amount": reverted_amt,
+        "category": "reversal",
+        "description": f"Reverted Month {c['month_index']} payment for {member_name}: {reason}",
+        "recipient_name": member_name,
+        "status": "reversed",
+        "reversed_by": str(admin["_id"]),
+        "reversed_at": now,
+        "reversal_reason": reason,
+        "created_by": str(admin["_id"]),
+        "authorized_by": str(admin["_id"]),
+        "created_at": now,
+        "balance_after": 0,
+        "reference_id": str(c["_id"]),
+    })
+
+    await record_audit_log(
+        db=db,
+        actor=admin,
+        action="revert_contribution",
+        resource_type="contributions",
+        resource_id=str(c["_id"]),
+        before_state={"status": "verified", "amount_paid": reverted_amt},
+        after_state={"status": "pending", "amount_paid": 0, "reason": reason},
+        notes=f"Reverted Month {c['month_index']} payment of Rs {reverted_amt} for {member_name}: {reason}",
+    )
+
+    bal_data = await get_kitty_balance_data(db, group_id_str)
+    return {
+        "message": f"Reverted Month {c['month_index']} payment (₹{reverted_amt:,}) for {member_name}.",
+        "new_balance": bal_data["current_balance"],
+    }
+
+
 @router.post("/disbursements", status_code=201)
 async def create_kitty_disbursement(
     group_code: str,
@@ -662,6 +766,66 @@ async def create_kitty_disbursement(
         "id": str(result.inserted_id),
         "message": f"Kitty disbursement of Rs {payload.amount} recorded",
         "new_balance": bal_data["current_balance"] - payload.amount,
+    }
+
+
+@router.post("/disbursements/{transaction_id}/revert")
+async def revert_kitty_disbursement(
+    group_code: str,
+    transaction_id: str,
+    payload: RevertReasonRequest | None = None,
+    admin=Depends(require_admin),
+):
+    """
+    Admin reverts a fund spending disbursement recorded in error and restores funds to the pool.
+    """
+    if admin.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Administrator access required")
+    db = get_database()
+    group = await _get_member_group(db, group_code, admin)
+    if not ObjectId.is_valid(transaction_id):
+        raise HTTPException(status_code=400, detail="Invalid transaction ID")
+
+    group_id_str = str(group["_id"])
+    tx = await db.kitty_transactions.find_one({
+        "_id": ObjectId(transaction_id),
+        "group_id": group_id_str,
+        "transaction_type": "disbursement",
+    })
+    if not tx:
+        raise HTTPException(status_code=404, detail="Disbursement transaction not found")
+    if tx.get("status") == "reversed":
+        raise HTTPException(status_code=400, detail="Disbursement is already reversed")
+
+    reason = payload.reason.strip() if payload and payload.reason else "Reverted fund spending entry"
+    now = datetime.now(timezone.utc)
+    amt = int(tx.get("amount", 0))
+
+    await db.kitty_transactions.update_one(
+        {"_id": tx["_id"]},
+        {"$set": {
+            "status": "reversed",
+            "reversed_by": str(admin["_id"]),
+            "reversed_at": now,
+            "reversal_reason": reason,
+        }},
+    )
+
+    bal_data = await get_kitty_balance_data(db, group_id_str)
+    await record_audit_log(
+        db=db,
+        actor=admin,
+        action="revert_disbursement",
+        resource_type="kitty_transactions",
+        resource_id=str(tx["_id"]),
+        before_state={"status": "active", "amount": amt},
+        after_state={"status": "reversed", "reason": reason, "new_balance": bal_data["current_balance"]},
+        notes=f"Reverted fund disbursement of Rs {amt} ({tx.get('description', '')}): {reason}",
+    )
+
+    return {
+        "message": f"Reverted fund spending of ₹{amt:,} and restored balance.",
+        "new_balance": bal_data["current_balance"],
     }
 
 
@@ -768,16 +932,22 @@ async def trigger_contribution_reminders(
             start = now
         month_index = max(1, min(group.get("duration_months", 12), (now.year - start.year) * 12 + now.month - start.month + 1))
 
-    pending_cursor = db.contributions.find({
+    pending_rows = await db.contributions.find({
         "group_id": group_id_str,
         "month_index": month_index,
         "status": {"$in": ["pending", "rejected"]},
-    })
+    }).to_list()
+
+    user_ids = [c["user_id"] for c in pending_rows]
+    user_lookup = {}
+    if user_ids:
+        u_cursor = db.users.find({"_id": {"$in": user_ids}})
+        user_lookup = {str(u["_id"]): u async for u in u_cursor}
 
     dispatched = 0
     members_notified = []
-    async for c in pending_cursor:
-        member = await db.users.find_one({"_id": ObjectId(c["user_id"])})
+    for c in pending_rows:
+        member = user_lookup.get(c["user_id"])
         if member and member.get("phone"):
             due_val = c.get("due_date")
             if hasattr(due_val, "strftime"):

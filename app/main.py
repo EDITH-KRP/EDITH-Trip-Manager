@@ -6,6 +6,7 @@ import os
 import urllib.request
 from fastapi import FastAPI, Request, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -126,27 +127,30 @@ async def lifespan(app: FastAPI):
 async def keep_alive_worker():
     """
     Background worker that runs every 10 minutes to keep Supabase and Render 100% active.
-    Touches PostgreSQL database to prevent inactivity pausing, and self-pings the public URL.
+    Cluster-coordinated via try_claim_slot so load-balanced workers never duplicate self-pings.
     """
     while True:
         try:
             await asyncio.sleep(600)
             db = get_database()
-            # Active database ping to keep Supabase active
+            # Keep Postgres compute warm
             await db.users.find_one({})
 
-            # Self-ping public URL if hosted on Render or cloud
+            now = datetime.now(timezone.utc)
+            slot = f"keepalive_{now.strftime('%Y-%m-%dT%H')}_{now.minute // 10}"
             app_url = (
                 settings.render_external_url
                 or settings.app_url
                 or os.getenv("RENDER_EXTERNAL_URL")
                 or os.getenv("APP_URL")
             )
-            if app_url:
+            if app_url and await db.try_claim_slot(slot):
                 target_url = f"{app_url.rstrip('/')}/health"
-                req = urllib.request.Request(target_url, headers={"User-Agent": "EDITH-KeepAlive/2.0"})
-                with urllib.request.urlopen(req, timeout=10):
-                    pass
+                def _ping():
+                    req = urllib.request.Request(target_url, headers={"User-Agent": "EDITH-KeepAlive/2.0"})
+                    with urllib.request.urlopen(req, timeout=10):
+                        pass
+                await asyncio.to_thread(_ping)
         except asyncio.CancelledError:
             break
         except Exception:
@@ -155,17 +159,21 @@ async def keep_alive_worker():
 
 async def automated_reminder_worker():
     """
-    Background worker that runs every 24 hours to automatically send contribution reminders
-    to members with pending savings for the current active month.
+    Background worker running on a daily interval to send contribution reminders
+    for pending savings. Uses cluster slot claiming so load-balanced instances never double-SMS.
     """
     while True:
         try:
             await asyncio.sleep(86400)
             db = get_database()
+            now = datetime.now(timezone.utc)
+            daily_slot = f"daily_sms_{now.strftime('%Y-%m-%d')}"
+            if not await db.try_claim_slot(daily_slot):
+                continue
+
             groups_cursor = db.groups.find({"is_active": True})
             async for grp in groups_cursor:
                 start = grp.get("start_date")
-                now = datetime.now(timezone.utc)
                 if isinstance(start, str):
                     try: start = datetime.fromisoformat(start.replace("Z", "+00:00"))
                     except Exception: start = now
@@ -178,8 +186,15 @@ async def automated_reminder_worker():
                     "month_index": month_index,
                     "status": {"$in": ["pending", "rejected"]},
                 })
-                async for c in pending_cursor:
-                    user = await db.users.find_one({"_id": ObjectId(c["user_id"])})
+                pending_rows = await pending_cursor.to_list()
+                if not pending_rows:
+                    continue
+                user_ids = [c["user_id"] for c in pending_rows]
+                users_cursor = db.users.find({"_id": {"$in": user_ids}})
+                user_lookup = {str(u["_id"]): u async for u in users_cursor}
+
+                for c in pending_rows:
+                    user = user_lookup.get(c["user_id"])
                     if user and user.get("phone"):
                         due_val = c.get("due_date")
                         if hasattr(due_val, "strftime"):
@@ -240,6 +255,7 @@ async def cloudflare_access_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

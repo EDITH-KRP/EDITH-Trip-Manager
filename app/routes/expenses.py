@@ -3,7 +3,8 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException
 from app.database import get_database, ObjectId
 from app.dependencies import get_current_user, require_admin
-from app.schemas import ExpenseCreate, SettlementCreate
+from app.schemas import ExpenseCreate, SettlementCreate, BillParseRequest, RevertReasonRequest
+from app.services.ai_planner import compute_itemized_splits, parse_bill_photo_or_text
 from app.services.audit import record_audit_log
 from app.services.notifications import send_notification
 
@@ -36,56 +37,83 @@ async def add_expense(group_code: str, payload: ExpenseCreate, user=Depends(get_
         raise HTTPException(status_code=409, detail="Group exceeds the four-member limit")
     if payload.paid_by_user_id not in member_ids:
         raise HTTPException(status_code=422, detail="Payer must belong to this group")
-    if len(set(payload.participant_user_ids)) != len(payload.participant_user_ids):
-        raise HTTPException(status_code=422, detail="Duplicate participants are not allowed")
-    if any(uid not in member_ids for uid in payload.participant_user_ids):
-        raise HTTPException(status_code=422, detail="Every participant must belong to this group")
-    if payload.paid_by_user_id not in payload.participant_user_ids:
-        raise HTTPException(status_code=422, detail="Payer must be included among expense participants")
 
-    participants = payload.participant_user_ids
-    if payload.split_type == "equal":
-        base, remainder = divmod(payload.amount, len(participants))
-        splits = [
-            {"user_id": uid, "share_amount": base + (1 if i < remainder else 0)}
-            for i, uid in enumerate(participants)
-        ]
+    receipt_items_data = []
+    if payload.split_type == "itemized":
+        if not payload.receipt_items:
+            raise HTTPException(status_code=422, detail="Itemized bill split requires at least one item")
+        derived_participants = {payload.paid_by_user_id}
+        for item in payload.receipt_items:
+            for uid in item.shared_by:
+                if uid not in member_ids:
+                    raise HTTPException(status_code=422, detail="Every item consumer must belong to this group")
+                derived_participants.add(uid)
+        participants = [uid for uid in member_ids if uid in derived_participants]
+        receipt_items_data = [item.model_dump() for item in payload.receipt_items]
+        computed_total, splits = compute_itemized_splits(
+            items=receipt_items_data,
+            tax_amount=payload.tax_amount,
+            participants=participants,
+            paid_by_user_id=payload.paid_by_user_id,
+        )
+        if computed_total != payload.amount:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Itemized items + tax (₹{computed_total}) must match expense total (₹{payload.amount})",
+            )
     else:
-        if not payload.splits:
-            raise HTTPException(status_code=422, detail="Custom and percentage splits require split entries")
-        if {x.user_id for x in payload.splits} != set(participants):
-            raise HTTPException(status_code=422, detail="Splits must match the selected participants exactly")
+        if len(set(payload.participant_user_ids)) != len(payload.participant_user_ids):
+            raise HTTPException(status_code=422, detail="Duplicate participants are not allowed")
+        if any(uid not in member_ids for uid in payload.participant_user_ids):
+            raise HTTPException(status_code=422, detail="Every participant must belong to this group")
+        if payload.paid_by_user_id not in payload.participant_user_ids:
+            raise HTTPException(status_code=422, detail="Payer must be included among expense participants")
 
-        if payload.split_type == "custom":
-            if any(x.share_amount is None for x in payload.splits):
-                raise HTTPException(status_code=422, detail="Every custom split needs a share_amount")
-            if sum(x.share_amount for x in payload.splits) != payload.amount:
-                raise HTTPException(status_code=422, detail="Split shares must add up to the full expense amount")
+        participants = payload.participant_user_ids
+        if payload.split_type == "equal":
+            base, remainder = divmod(payload.amount, len(participants))
             splits = [
-                {"user_id": x.user_id, "share_amount": x.share_amount}
-                for x in payload.splits
+                {"user_id": uid, "share_amount": base + (1 if i < remainder else 0)}
+                for i, uid in enumerate(participants)
             ]
         else:
-            if any(x.share_percentage is None for x in payload.splits):
-                raise HTTPException(status_code=422, detail="Every percentage split needs a share_percentage")
-            total_percent = sum(x.share_percentage for x in payload.splits)
-            if abs(total_percent - 100.0) > 0.0001:
-                raise HTTPException(status_code=422, detail="Percentage shares must add up to 100")
-            raw = [
-                (x.user_id, payload.amount * x.share_percentage / 100.0)
-                for x in payload.splits
-            ]
-            rounded = [
-                {"user_id": uid, "share_amount": int(value // 1), "fraction": value - int(value // 1)}
-                for uid, value in raw
-            ]
-            remainder = payload.amount - sum(x["share_amount"] for x in rounded)
-            for item in sorted(rounded, key=lambda x: x["fraction"], reverse=True)[:remainder]:
-                item["share_amount"] += 1
-            splits = [
-                {"user_id": x["user_id"], "share_amount": x["share_amount"]}
-                for x in rounded
-            ]
+            if not payload.splits:
+                raise HTTPException(status_code=422, detail="Custom and percentage splits require split entries")
+            if {x.user_id for x in payload.splits} != set(participants):
+                raise HTTPException(status_code=422, detail="Splits must match the selected participants exactly")
+
+            if payload.split_type == "custom":
+                if any(x.share_amount is None for x in payload.splits):
+                    raise HTTPException(status_code=422, detail="Every custom split needs a share_amount")
+                if sum(x.share_amount for x in payload.splits) != payload.amount:
+                    raise HTTPException(status_code=422, detail="Split shares must add up to the full expense amount")
+                splits = [
+                    {"user_id": x.user_id, "share_amount": x.share_amount}
+                    for x in payload.splits
+                ]
+            else:
+                if any(x.share_percentage is None for x in payload.splits):
+                    raise HTTPException(status_code=422, detail="Every percentage split needs a share_percentage")
+                total_percent = sum(x.share_percentage for x in payload.splits)
+                if abs(total_percent - 100.0) > 0.0001:
+                    raise HTTPException(status_code=422, detail="Percentage shares must add up to 100")
+                raw = [
+                    (x.user_id, payload.amount * x.share_percentage / 100.0)
+                    for x in payload.splits
+                ]
+                rounded = [
+                    {"user_id": uid, "share_amount": int(value // 1), "fraction": value - int(value // 1)}
+                    for uid, value in raw
+                ]
+                remainder = payload.amount - sum(x["share_amount"] for x in rounded)
+                for item in sorted(rounded, key=lambda x: x["fraction"], reverse=True)[:remainder]:
+                    item["share_amount"] += 1
+                splits = [
+                    {"user_id": x["user_id"], "share_amount": x["share_amount"]}
+                    for x in rounded
+                ]
+        if payload.receipt_items:
+            receipt_items_data = [item.model_dump() for item in payload.receipt_items]
 
     now = datetime.now(timezone.utc)
     doc = {
@@ -97,6 +125,8 @@ async def add_expense(group_code: str, payload: ExpenseCreate, user=Depends(get_
         "split_type": payload.split_type,
         "participant_user_ids": participants,
         "splits": splits,
+        "receipt_items": receipt_items_data,
+        "receipt_image": payload.receipt_image,
         "expense_date": datetime.combine(payload.expense_date, datetime.min.time(), tzinfo=timezone.utc),
         "notes": payload.notes,
         "status": "active",
@@ -117,13 +147,15 @@ async def add_expense(group_code: str, payload: ExpenseCreate, user=Depends(get_
         notes=f"Recorded expense {payload.title} of Rs {payload.amount} ({payload.split_type} split)",
     )
 
-    # Notify participants
-    payer_user = await db.users.find_one({"_id": ObjectId(payload.paid_by_user_id)})
+    # Notify participants using a single batch user query
+    users_cursor = db.users.find({"_id": {"$in": participants}})
+    user_lookup = {str(u["_id"]): u async for u in users_cursor}
+    payer_user = user_lookup.get(payload.paid_by_user_id)
     payer_name = payer_user.get("name", "Member") if payer_user else "Member"
 
     for split in splits:
-        if split["user_id"] != payload.paid_by_user_id:
-            part_user = await db.users.find_one({"_id": ObjectId(split["user_id"])})
+        if split["user_id"] != payload.paid_by_user_id and split["share_amount"] > 0:
+            part_user = user_lookup.get(split["user_id"])
             if part_user and part_user.get("phone"):
                 await send_notification(
                     db=db,
@@ -139,6 +171,17 @@ async def add_expense(group_code: str, payload: ExpenseCreate, user=Depends(get_
                 )
 
     return {"id": expense_id_str, "message": "Expense recorded", "expense": doc | {"id": expense_id_str}}
+
+
+@router.post("/expenses/parse-bill")
+async def parse_bill_items(group_code: str, payload: BillParseRequest, user=Depends(get_current_user)):
+    """Extracts dishes/line items and tax from an uploaded bill photo or pasted text."""
+    db = get_database()
+    await _get_member_group(db, group_code, user)
+    return await parse_bill_photo_or_text(
+        receipt_image=payload.receipt_image,
+        raw_text=payload.raw_text,
+    )
 
 
 @router.post("/expenses/{expense_id}/reverse")
@@ -286,6 +329,7 @@ async def list_settlements(group_code: str, user=Depends(get_current_user)):
             "amount": int(s["amount"]),
             "status": s["status"],
             "note": s.get("note", ""),
+            "reversal_reason": s.get("reversal_reason"),
             "settlement_date": str(s.get("settlement_date") or "")[:10],
             "created_at": str(s.get("created_at") or ""),
         })
@@ -377,3 +421,60 @@ async def confirm_settlement(group_code: str, settlement_id: str, user=Depends(g
         )
 
     return {"message": "Settlement confirmed"}
+
+
+@router.post("/settlements/{settlement_id}/revert")
+async def revert_settlement(
+    group_code: str,
+    settlement_id: str,
+    payload: RevertReasonRequest | None = None,
+    user=Depends(get_current_user),
+):
+    """
+    Reverts a proposed or confirmed settlement if recorded in error and recalculates net balances.
+    Admin can revert any settlement; creator can revert their own unconfirmed proposal.
+    """
+    db = get_database()
+    group, _ = await _get_member_group(db, group_code, user)
+    if not ObjectId.is_valid(settlement_id):
+        raise HTTPException(status_code=400, detail="Invalid settlement ID")
+
+    item = await db.settlements.find_one({
+        "_id": ObjectId(settlement_id),
+        "group_id": str(group["_id"]),
+    })
+    if not item:
+        raise HTTPException(status_code=404, detail="Settlement record not found")
+    if item.get("status") == "reversed":
+        raise HTTPException(status_code=400, detail="Settlement is already reversed")
+
+    is_admin = user.get("role") == "admin"
+    is_owner_proposed = item.get("status") == "proposed" and item.get("recorded_by") == str(user["_id"])
+    if not is_admin and not is_owner_proposed:
+        raise HTTPException(status_code=403, detail="Only administrator can revert confirmed settlements")
+
+    reason = payload.reason.strip() if payload and payload.reason else "Reverted due to recording error"
+    now = datetime.now(timezone.utc)
+
+    await db.settlements.update_one(
+        {"_id": item["_id"]},
+        {"$set": {
+            "status": "reversed",
+            "reversed_by": str(user["_id"]),
+            "reversed_at": now,
+            "reversal_reason": reason,
+        }},
+    )
+
+    await record_audit_log(
+        db=db,
+        actor=user,
+        action="revert_settlement",
+        resource_type="settlements",
+        resource_id=str(item["_id"]),
+        before_state={"status": item.get("status"), "amount": item.get("amount")},
+        after_state={"status": "reversed", "reason": reason},
+        notes=f"Reverted settlement of Rs {item.get('amount')}: {reason}",
+    )
+
+    return {"message": f"Settlement of ₹{int(item.get('amount', 0)):,} reverted"}

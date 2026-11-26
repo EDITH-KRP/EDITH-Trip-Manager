@@ -1398,3 +1398,177 @@ button {
     text-align: center;
   }
 }
+
+/* =============================================================================
+   BILL UPLOAD, ITEMIZED "WHO ATE WHAT", AI PLANNER & CREW PHONES (MONOCHROME)
+   ============================================================================= */
+
+.bill-upload-box {
+  background: #080808;
+  border: 1px dashed #2e2e2e;
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  margin-top: 12px;
+}
+
+.bill-thumb {
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #000000;
+}
+
+.itemized-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 230px;
+  overflow-y: auto;
+  margin-top: 6px;
+}
+
+.itemized-row {
+  background: #0d0d0d;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+}
+
+.itemized-row-top {
+  display: grid;
+  grid-template-columns: 1fr 84px 28px;
+  gap: 6px;
+  align-items: center;
+}
+
+.itemized-row-top input {
+  margin-top: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.itemized-members-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.item-chip {
+  padding: 3px 8px;
+  font-size: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #141414;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.item-chip.selected {
+  background: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
+  font-weight: 600;
+}
+
+.itemized-summary-box {
+  background: #121212;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.crew-phone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crew-phone-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.crew-phone-name {
+  min-width: 76px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.crew-phone-row input {
+  flex: 1;
+  margin-top: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.ai-plan-output {
+  margin-top: 18px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ai-verdict-card {
+  background: #121212;
+  border: 1px solid #333333;
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+
+.ai-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.ai-breakdown-cell {
+  background: #080808;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+
+.ai-breakdown-cell small {
+  display: block;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.ai-breakdown-cell strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-reco-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-reco-chip {
+  background: #141414;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  font-size: 11px;
+  text-align: left;
+}
+
+.ai-reco-chip:hover {
+  border-color: #ffffff;
+}
+
+@media (max-width: 600px) {
+  .ai-breakdown-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}

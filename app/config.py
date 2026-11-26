@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     app_url: str = ""
     render_external_url: str = ""
     keep_alive_enabled: bool = True
+    web_concurrency: int = 2
+
+    # AI Planner & Receipt Vision (Optional - built-in Safar engine works without keys)
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
 
     # Indian DLT SMS Gateway Configuration
     sms_enabled: bool = False

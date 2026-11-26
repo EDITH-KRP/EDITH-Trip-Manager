@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError, InterfaceError, DBAPIError
 from app.config import settings
 
 logger = logging.getLogger("edith.database")
@@ -57,7 +57,7 @@ def _deserialize_from_db(val: Any, is_json_col: bool = False) -> Any:
 
 JSON_COLUMNS = {
     "groups": {"trip_stops"},
-    "expenses": {"splits", "participant_user_ids"},
+    "expenses": {"splits", "participant_user_ids", "receipt_items"},
     "audit_logs": {"before_state", "after_state"},
     "notifications": {"gateway_response"},
 }
@@ -98,17 +98,18 @@ class Cursor:
         return self._docs
 
     async def to_list(self, length: Optional[int] = None) -> List[Dict]:
-        docs = self._fetch_sync()
+        docs = await asyncio.to_thread(self._fetch_sync)
         if length is not None:
             return docs[:length]
         return list(docs)
 
     def __aiter__(self):
-        self._docs = self._fetch_sync()
         self._index = 0
         return self
 
     async def __anext__(self):
+        if self._docs is None:
+            self._docs = await asyncio.to_thread(self._fetch_sync)
         if self._index < len(self._docs):
             item = self._docs[self._index]
             self._index += 1
@@ -139,7 +140,7 @@ class TableCollection:
             if f in doc and doc[f] is not None:
                 doc[f] = _deserialize_from_db(doc[f], is_json_col=True)
             elif f in doc and doc[f] is None:
-                doc[f] = [] if f in ("trip_stops", "splits") else None
+                doc[f] = [] if f in ("trip_stops", "splits", "receipt_items", "participant_user_ids") else None
 
         return doc
 
@@ -178,6 +179,18 @@ class TableCollection:
                                 in_keys.append(f":{item_p}")
                                 params[item_p] = str(item) if col == "id" else item
                             clauses.append(f"({col} IS NULL OR {col} NOT IN ({', '.join(in_keys)}))")
+                    elif op == "$gte":
+                        params[p_name] = _serialize_for_db(op_val)
+                        clauses.append(f"{col} >= :{p_name}")
+                    elif op == "$lte":
+                        params[p_name] = _serialize_for_db(op_val)
+                        clauses.append(f"{col} <= :{p_name}")
+                    elif op == "$gt":
+                        params[p_name] = _serialize_for_db(op_val)
+                        clauses.append(f"{col} > :{p_name}")
+                    elif op == "$lt":
+                        params[p_name] = _serialize_for_db(op_val)
+                        clauses.append(f"{col} < :{p_name}")
             else:
                 idx += 1
                 p_name = f"p_{idx}"
@@ -191,17 +204,26 @@ class TableCollection:
 
         return " AND ".join(clauses), params
 
+    def _with_reconnect(self, fn):
+        try:
+            return fn()
+        except (OperationalError, InterfaceError, DBAPIError):
+            self.db.engine.dispose()
+            return fn()
+
     def _find_one_sync(self, query: Dict, projection: Optional[Dict] = None) -> Optional[Dict]:
         where_sql, params = self._build_where(query)
         sql = f"SELECT * FROM {self.table_name} WHERE {where_sql} LIMIT 1"
-        with self.db.engine.connect() as conn:
-            row = conn.execute(text(sql), params).mappings().fetchone()
-            if row:
-                return self._clean_doc_out(dict(row))
-        return None
+        def _run():
+            with self.db.engine.connect() as conn:
+                row = conn.execute(text(sql), params).mappings().fetchone()
+                if row:
+                    return self._clean_doc_out(dict(row))
+            return None
+        return self._with_reconnect(_run)
 
     async def find_one(self, query: Dict, projection: Optional[Dict] = None) -> Optional[Dict]:
-        return self._find_one_sync(query, projection)
+        return await asyncio.to_thread(self._find_one_sync, query, projection)
 
     def _query_cursor_sync(self, query: Optional[Dict], sort_fields: List, limit_num: Optional[int]) -> List[Dict]:
         where_sql, params = self._build_where(query)
@@ -214,27 +236,27 @@ class TableCollection:
         limit_sql = f"LIMIT {limit_num}" if limit_num else ""
 
         sql = f"SELECT * FROM {self.table_name} WHERE {where_sql} {order_sql} {limit_sql}".strip()
-        with self.db.engine.connect() as conn:
-            rows = conn.execute(text(sql), params).mappings().fetchall()
-            return [self._clean_doc_out(dict(r)) for r in rows]
+        def _run():
+            with self.db.engine.connect() as conn:
+                rows = conn.execute(text(sql), params).mappings().fetchall()
+                return [self._clean_doc_out(dict(r)) for r in rows]
+        return self._with_reconnect(_run)
 
     def find(self, query: Optional[Dict] = None, projection: Optional[Dict] = None) -> Cursor:
         return Cursor(lambda sorts, lim: self._query_cursor_sync(query, sorts, lim))
 
-    def _insert_one_sync(self, document: Dict) -> InsertResult:
+    def _prepare_insert_doc(self, document: Dict) -> Dict:
         doc = dict(document)
         doc_id = str(doc.get("id") or doc.get("_id") or uuid.uuid4().hex[:24])
         doc["id"] = doc_id
         if "_id" in doc:
             doc.pop("_id")
 
-        # Normalize JSON columns
         json_fields = JSON_COLUMNS.get(self.table_name, set())
         for f in json_fields:
             if f in doc and isinstance(doc[f], (list, dict)):
                 doc[f] = json.dumps(doc[f])
 
-        # Normalize boolean values
         for k, v in doc.items():
             if isinstance(v, (datetime, date)):
                 doc[k] = v.isoformat()
@@ -244,22 +266,52 @@ class TableCollection:
                 doc["type"] = doc.get("transaction_type") or "contribution_inflow"
             if "transaction_type" not in doc or not doc["transaction_type"]:
                 doc["transaction_type"] = doc.get("type") or "contribution_inflow"
+            if "status" not in doc or not doc["status"]:
+                doc["status"] = "active"
             if "balance_after" not in doc:
                 doc["balance_after"] = 0
+        return doc
 
+    def _insert_one_sync(self, document: Dict) -> InsertResult:
+        doc = self._prepare_insert_doc(document)
+        doc_id = doc["id"]
         cols = list(doc.keys())
         placeholders = [f":{c}" for c in cols]
         sql = f"INSERT INTO {self.table_name} ({', '.join(cols)}) VALUES ({', '.join(placeholders)})"
 
         try:
-            with self.db.engine.begin() as conn:
-                conn.execute(text(sql), doc)
+            def _run():
+                with self.db.engine.begin() as conn:
+                    conn.execute(text(sql), doc)
+            self._with_reconnect(_run)
             return InsertResult(doc_id)
         except IntegrityError as exc:
             raise DuplicateKeyError(f"Duplicate key on {self.table_name}: {exc}")
 
     async def insert_one(self, document: Dict) -> InsertResult:
-        return self._insert_one_sync(document)
+        return await asyncio.to_thread(self._insert_one_sync, document)
+
+    def _insert_many_sync(self, documents: List[Dict]) -> List[str]:
+        if not documents:
+            return []
+        prepared = [self._prepare_insert_doc(d) for d in documents]
+        cols = list(prepared[0].keys())
+        for item in prepared:
+            for c in cols:
+                item.setdefault(c, None)
+        placeholders = [f":{c}" for c in cols]
+        sql = f"INSERT INTO {self.table_name} ({', '.join(cols)}) VALUES ({', '.join(placeholders)})"
+        try:
+            def _run():
+                with self.db.engine.begin() as conn:
+                    conn.execute(text(sql), prepared)
+            self._with_reconnect(_run)
+            return [d["id"] for d in prepared]
+        except IntegrityError as exc:
+            raise DuplicateKeyError(f"Duplicate key on {self.table_name}: {exc}")
+
+    async def insert_many(self, documents: List[Dict]) -> List[str]:
+        return await asyncio.to_thread(self._insert_many_sync, documents)
 
     def _update_one_sync(self, query: Dict, update: Dict) -> UpdateResult:
         set_vals = update.get("$set", update)
@@ -284,35 +336,41 @@ class TableCollection:
             params[p_name] = v
 
         sql = f"UPDATE {self.table_name} SET {', '.join(set_clauses)} WHERE {where_sql}"
-        with self.db.engine.begin() as conn:
-            res = conn.execute(text(sql), params)
-            return UpdateResult(res.rowcount, res.rowcount)
+        def _run():
+            with self.db.engine.begin() as conn:
+                res = conn.execute(text(sql), params)
+                return UpdateResult(res.rowcount, res.rowcount)
+        return self._with_reconnect(_run)
 
     async def update_one(self, query: Dict, update: Dict) -> UpdateResult:
-        return self._update_one_sync(query, update)
+        return await asyncio.to_thread(self._update_one_sync, query, update)
 
     async def update_many(self, query: Dict, update: Dict) -> UpdateResult:
-        return self._update_one_sync(query, update)
+        return await asyncio.to_thread(self._update_one_sync, query, update)
 
     def _delete_many_sync(self, query: Optional[Dict] = None):
         where_sql, params = self._build_where(query)
         sql = f"DELETE FROM {self.table_name} WHERE {where_sql}"
-        with self.db.engine.begin() as conn:
-            res = conn.execute(text(sql), params)
-            return res.rowcount
+        def _run():
+            with self.db.engine.begin() as conn:
+                res = conn.execute(text(sql), params)
+                return res.rowcount
+        return self._with_reconnect(_run)
 
     async def delete_many(self, query: Optional[Dict] = None):
-        return self._delete_many_sync(query)
+        return await asyncio.to_thread(self._delete_many_sync, query)
 
     def _count_sync(self, query: Optional[Dict] = None) -> int:
         where_sql, params = self._build_where(query)
         sql = f"SELECT COUNT(*) AS c FROM {self.table_name} WHERE {where_sql}"
-        with self.db.engine.connect() as conn:
-            row = conn.execute(text(sql), params).mappings().fetchone()
-            return int(row["c"]) if row else 0
+        def _run():
+            with self.db.engine.connect() as conn:
+                row = conn.execute(text(sql), params).mappings().fetchone()
+                return int(row["c"]) if row else 0
+        return self._with_reconnect(_run)
 
     async def count_documents(self, query: Optional[Dict] = None) -> int:
-        return self._count_sync(query)
+        return await asyncio.to_thread(self._count_sync, query)
 
 
 class DatabaseManager:
@@ -366,10 +424,10 @@ class DatabaseManager:
             try:
                 self.engine = create_engine(
                     url,
-                    pool_pre_ping=True,
-                    pool_size=5,
-                    max_overflow=10,
-                    pool_recycle=300,
+                    pool_pre_ping=False,
+                    pool_size=3,
+                    max_overflow=5,
+                    pool_recycle=180,
                     connect_args={"connect_timeout": 10},
                 )
                 # Test connection
@@ -510,6 +568,10 @@ class DatabaseManager:
                 description {text_type} NOT NULL,
                 recipient_name VARCHAR(120),
                 recipient VARCHAR(120),
+                status VARCHAR(32) NOT NULL DEFAULT 'active',
+                reversed_by VARCHAR(64),
+                reversed_at {ts_type},
+                reversal_reason {text_type},
                 created_by VARCHAR(64),
                 authorized_by VARCHAR(64),
                 disbursement_date {ts_type},
@@ -531,6 +593,8 @@ class DatabaseManager:
                 notes {text_type} DEFAULT '',
                 participant_user_ids {json_type} NOT NULL DEFAULT '[]',
                 splits {json_type} NOT NULL DEFAULT '[]',
+                receipt_items {json_type} DEFAULT '[]',
+                receipt_image {text_type},
                 status VARCHAR(32) NOT NULL DEFAULT 'active',
                 is_reversal {bool_type} NOT NULL DEFAULT FALSE,
                 reversed_expense_id VARCHAR(64),
@@ -556,6 +620,9 @@ class DatabaseManager:
                 recorded_by VARCHAR(64),
                 confirmed_by VARCHAR(64),
                 confirmed_at {ts_type},
+                reversed_by VARCHAR(64),
+                reversed_at {ts_type},
+                reversal_reason {text_type},
                 settled_at {ts_type},
                 verified_by VARCHAR(64),
                 created_at {ts_type} NOT NULL
@@ -620,6 +687,10 @@ class DatabaseManager:
             "authorized_by VARCHAR(64)",
             "recipient VARCHAR(120)",
             f"disbursement_date {ts_type}",
+            "status VARCHAR(32) NOT NULL DEFAULT 'active'",
+            "reversed_by VARCHAR(64)",
+            f"reversed_at {ts_type}",
+            f"reversal_reason {text_type}",
         ]:
             try:
                 with self.engine.begin() as conn:
@@ -629,6 +700,8 @@ class DatabaseManager:
 
         for col_def in [
             f"participant_user_ids {json_type} DEFAULT '[]'",
+            f"receipt_items {json_type} DEFAULT '[]'",
+            f"receipt_image {text_type}",
             f"updated_at {ts_type}",
             "reversed_by VARCHAR(64)",
             f"reversed_at {ts_type}",
@@ -646,6 +719,9 @@ class DatabaseManager:
             "recorded_by VARCHAR(64)",
             "confirmed_by VARCHAR(64)",
             f"confirmed_at {ts_type}",
+            "reversed_by VARCHAR(64)",
+            f"reversed_at {ts_type}",
+            f"reversal_reason {text_type}",
         ]:
             try:
                 with self.engine.begin() as conn:
@@ -675,6 +751,34 @@ class DatabaseManager:
                     conn.execute(text(f"ALTER TABLE notifications ADD COLUMN {col_def}"))
             except Exception:
                 pass
+
+    def _try_claim_slot_sync(self, slot_name: str) -> bool:
+        """
+        Cluster-safe coordination for background workers across load-balanced instances.
+        Uses Postgres transaction advisory lock + idempotent audit_logs slot marker.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        marker_id = f"slot_{uuid.uuid5(uuid.NAMESPACE_DNS, slot_name).hex[:20]}"
+        with self.engine.begin() as conn:
+            if self.is_supabase:
+                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": slot_name})
+            existing = conn.execute(
+                text("SELECT id FROM audit_logs WHERE action = 'worker_slot' AND resource_id = :rid LIMIT 1"),
+                {"rid": slot_name},
+            ).fetchone()
+            if existing:
+                return False
+            conn.execute(
+                text(
+                    "INSERT INTO audit_logs (id, timestamp, actor_id, actor_name, actor_role, action, resource_type, resource_id, notes) "
+                    "VALUES (:id, :ts, 'system', 'Worker', 'system', 'worker_slot', 'system', :rid, :notes)"
+                ),
+                {"id": marker_id, "ts": now_iso, "rid": slot_name, "notes": f"Claimed worker slot {slot_name}"},
+            )
+            return True
+
+    async def try_claim_slot(self, slot_name: str) -> bool:
+        return await asyncio.to_thread(self._try_claim_slot_sync, slot_name)
 
 
 _db_manager = DatabaseManager()

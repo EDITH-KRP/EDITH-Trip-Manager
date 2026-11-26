@@ -93,12 +93,14 @@ Render is the simplest and best host for FastAPI. It provides automatic HTTPS (`
    - **Branch:** `main`
    - **Runtime:** `Python 3`
    - **Build Command:** `pip install -r requirements.txt`
-   - **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers`
+   - **Start Command:** `python -m app.server`
    - **Instance Type:** `Free`
 4. Under **Environment Variables**, add:
    - `ENVIRONMENT`: `production`
    - `SECRET_KEY`: *(click generate or enter random 64-char string)*
-   - `SUPABASE_DB_URL`: *(your Supabase PostgreSQL URI)*
+   - `SUPABASE_DB_URL`: *(your Supabase Session/Transaction Pooler URI)*
+   - `WEB_CONCURRENCY`: `2` *(load-balanced ASGI workers when Postgres is active)*
+   - `GEMINI_API_KEY`: *(Optional: Google AI Studio key for live Gemini trip generation & receipt photo scanning)*
    - `ADMIN_NAME`: `Prajwal`
    - `ADMIN_EMAIL`: `prajwal@edith.travel`
    - `ADMIN_PASSWORD`: `Prajwal784`
@@ -136,18 +138,24 @@ Both Render's free tier (spins down after 15 min inactivity) and Supabase's free
 
 Crew members receive automated SMS alerts for pending monthly savings, payment verifications, expense shares, and itinerary changes.
 
-### Supported Gateway: Fast2SMS (India DLT & Quick SMS)
+### Supported Gateway: Fast2SMS (India Quick SMS & DLT)
 1. Sign up on [https://www.fast2sms.com](https://www.fast2sms.com).
-2. Grab your API Key from the Fast2SMS Dev API panel.
-3. Add environment variables in Render:
+2. Grab your API Key from **Settings → Dev API**.
+3. **Quick SMS Route (No DLT paperwork needed):**
+   - Complete at least **₹100 wallet recharge** on Fast2SMS and toggle **Quick API Access** ON in your Fast2SMS dashboard.
+   - Leave `SMS_ENTITY_ID` blank in Render.
+   - Note: Quick route delivers 24×7 to DND & non-DND Indian numbers using numeric/international sender ID (~₹7/SMS).
+4. **TRAI DLT Route (~₹0.25/SMS with brand ID `EDTTRP`):**
+   - Register Principal Entity, Header (`EDTTRP`), and templates on a DLT portal (Vilpower/Smartping/Jio TrueConnect), then set `SMS_ENTITY_ID` and `SMS_SENDER_ID`.
+5. Add environment variables in Render:
    - `SMS_ENABLED` = `true`
    - `SMS_GATEWAY_API_KEY` = `your_fast2sms_api_key`
-4. *Simulation Mode:* If no API key is provided, the system simulates SMS delivery in application logs and saves records in the `notifications` database table.
+6. *Simulation Mode:* When `SMS_ENABLED=false` or no API key is set, the system simulates SMS delivery in logs and records notifications in Postgres.
 
-### Triggering SMS Reminders:
-- **Automatic Daily Background Check:** The server runs a 24-hour cycle checking for members whose contributions are pending for the active month, automatically dispatching SMS alerts.
-- **Admin 1-Click Trigger:** As Admin Prajwal, navigate to **Trip Fund** and click the **"Send SMS Reminders"** button to immediately notify all members with pending contributions for that month.
-- **Member Mobile Number Registration:** Any member can click **"Account & Security"** in the top bar or sidebar to enter/update their 10-digit mobile number.
+### Triggering & Managing SMS Numbers:
+- **Admin Crew Phone Roster:** Admin Prajwal can click **Crew Phones** inside **Trip Fund** (or **Account & Security**) to add/update mobile numbers for Prajwal, Parichay, Srujan, and Nitish in one place.
+- **Automatic Daily Background Check:** Cluster-coordinated background worker sends reminders once per day without duplicating across load-balanced workers (`pg_advisory_xact_lock`).
+- **Admin 1-Click Trigger:** Click **Send SMS Reminders** inside **Trip Fund**.
 
 ---
 

@@ -14,6 +14,8 @@ const state = {
   allContributions: [],
   fundTransactions: [],
   showAllMembersSchedule: false,
+  receiptImage: null,
+  lastAiPlan: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -73,8 +75,8 @@ function showView(name) {
   $("page-kicker").textContent = titles[name][0];
   $("page-title").textContent = titles[name][1];
   
-  if (name === "fund") refreshFund().then(renderOverview).catch(e => toast(e.message));
-  if (name === "expenses") refreshExpenses().then(renderOverview).catch(e => toast(e.message));
+  if (name === "fund") renderFund();
+  if (name === "expenses") renderExpenses();
   if (name === "trip") renderTrip();
 }
 
@@ -108,56 +110,73 @@ function loginSuccess(data) {
   $("open-disbursement-modal")?.classList.toggle("hidden", !isAdmin);
   $("toggle-all-contributions-btn")?.classList.toggle("hidden", !isAdmin);
   $("send-sms-reminders-btn")?.classList.toggle("hidden", !isAdmin);
+  $("manage-phones-btn")?.classList.toggle("hidden", !isAdmin);
   $("audit-btn")?.classList.toggle("hidden", !isAdmin);
   $("edit-trip-btn")?.classList.toggle("hidden", !isAdmin);
 
   loadApp();
 }
 
+function applyBootstrapPayload(data) {
+  state.group = data.group;
+  state.groupCode = data.group.group_code;
+  state.members = data.members || [];
+  state.fundSummary = data.fund_summary;
+  state.myContributions = data.my_contributions || [];
+  state.allContributions = data.all_contributions || [];
+  state.fundTransactions = data.transactions || [];
+  state.expenses = data.expenses || [];
+  state.balances = data.balances?.balances || {};
+  state._lastBalancesData = data.balances || {};
+  state.settlements = data.settlements || [];
+
+  $("group-code-label").textContent = state.groupCode;
+  if ($("mobile-group-code")) $("mobile-group-code").textContent = state.groupCode;
+
+  const serverInfo = data.server_info;
+  const banner = $("db-mode-banner");
+  const isLocalHost = ["127.0.0.1", "localhost", ""].includes(window.location.hostname);
+  if (banner && serverInfo && !serverInfo.is_supabase && !isLocalHost) {
+    $("db-mode-text").textContent =
+      "⚠ Running on temporary container storage (Supabase DB is disconnected). Recorded data resets when Render restarts — configure a valid SUPABASE_DB_URL (Session Pooler) in Render Environment.";
+    banner.classList.remove("hidden");
+  } else if (banner) {
+    banner.classList.add("hidden");
+  }
+
+  populateDropdowns();
+  renderOverview();
+  renderFund();
+  renderExpenses(state._lastBalancesData);
+  renderTrip();
+}
+
+async function syncDashboard() {
+  try {
+    const data = await api(`/groups/${encodeURIComponent(state.groupCode)}/bootstrap`);
+    applyBootstrapPayload(data);
+    return true;
+  } catch (e) {
+    if (e.message && e.message.includes("not found")) {
+      return false;
+    }
+    throw e;
+  }
+}
+
 async function loadApp() {
   try {
-    const [groups, serverInfo] = await Promise.all([
-      api("/groups/mine"),
-      api("/info").catch(() => null),
-    ]);
-
-    const banner = $("db-mode-banner");
-    const isLocalHost = ["127.0.0.1", "localhost", ""].includes(window.location.hostname);
-    if (banner && serverInfo && !serverInfo.is_supabase && !isLocalHost) {
-      $("db-mode-text").textContent =
-        "⚠ Running on temporary container storage (Supabase DB is disconnected). Recorded data resets when Render restarts — configure a valid SUPABASE_DB_URL (Session Pooler) in Render Environment.";
-      banner.classList.remove("hidden");
-    } else if (banner) {
-      banner.classList.add("hidden");
+    const ok = await syncDashboard();
+    if (!ok) {
+      const groups = await api("/groups/mine");
+      const group = groups.groups[0];
+      if (!group) {
+        toast("You are not assigned to a trip group yet.");
+        return;
+      }
+      state.groupCode = group.group_code;
+      await syncDashboard();
     }
-
-    const group = groups.groups.find(g => g.group_code === state.groupCode) || groups.groups[0];
-    if (!group) {
-      toast("You are not assigned to a trip group yet.");
-      return;
-    }
-    state.group = group;
-    state.groupCode = group.group_code;
-    $("group-code-label").textContent = state.groupCode;
-    if ($("mobile-group-code")) $("mobile-group-code").textContent = state.groupCode;
-
-    const [summary, members] = await Promise.all([
-      api(`/groups/${encodeURIComponent(state.groupCode)}/summary`),
-      api(`/groups/${encodeURIComponent(state.groupCode)}/members`),
-    ]);
-
-    state.group = summary.group;
-    state.members = members.members;
-
-    populateDropdowns();
-
-    await Promise.all([
-      refreshFund(),
-      refreshExpenses(),
-    ]);
-
-    renderOverview();
-    renderTrip();
   } catch (e) {
     toast(e.message || "Failed to refresh dashboard data.");
   }
@@ -236,25 +255,7 @@ function renderOverviewBalances() {
 /* ==================== TRIP FUND MODULE ==================== */
 
 async function refreshFund() {
-  const code = encodeURIComponent(state.groupCode);
-  const requests = [
-    api(`/groups/${code}/kitty/summary`),
-    api(`/groups/${code}/kitty/contributions/my`),
-    api(`/groups/${code}/kitty/transactions`),
-  ];
-  if (state.user?.role === "admin") {
-    requests.push(api(`/groups/${code}/kitty/contributions/all`));
-  }
-
-  const [summary, myContribs, txs, allContribs] = await Promise.all(requests);
-  state.fundSummary = summary;
-  state.myContributions = myContribs.contributions || [];
-  state.fundTransactions = txs.transactions || [];
-  if (allContribs) {
-    state.allContributions = allContribs.contributions || [];
-  }
-
-  renderFund();
+  await syncDashboard();
 }
 
 function renderFund() {
@@ -294,17 +295,18 @@ function renderFund() {
             ? '<span class="badge-pending">Rejected</span>'
             : '<span class="badge-pending">Pending</span>';
 
-      // Admin fast 1-click action or member submit action
+      // Admin fast 1-click verify/revert or member submit action
       let actionBtn = "";
       const isOwner = !c.user_id || c.user_id === state.user?.id;
       if (isAdmin && !isPaid) {
         actionBtn = `<button class="secondary-btn btn-sm" onclick="directVerifyContribution('${c.id}')">✓ Mark Paid</button>`;
+      } else if (isAdmin && isPaid) {
+        actionBtn = `<button class="secondary-btn btn-sm" onclick="revertContribution('${c.id}')" title="Undo mistakenly recorded payment">↺ Revert</button>`;
       } else if (!isPaid && !isSubmitted && isOwner) {
         const label = isRejected ? "Resubmit UTR" : "Submit UTR";
         actionBtn = `<button class="secondary-btn btn-sm" onclick="openFundSubmitModal('${c.id}', ${c.month_index}, ${c.amount_due})">${label}</button>`;
       }
 
-      // Member name label if showing all members
       const displayName = c.member_name || c.user_name;
       const memberName = (state.showAllMembersSchedule && displayName)
         ? `<span class="contrib-member-name">${escapeHtml(displayName)}</span>`
@@ -312,7 +314,7 @@ function renderFund() {
 
       const footerNote = isRejected && c.rejection_reason
         ? `Rejected: ${escapeHtml(c.rejection_reason)}`
-        : (c.utr_reference ? `Ref: ${escapeHtml(c.utr_reference)}` : 'Due: 10th of month');
+        : (c.utr_reference ? `Ref: ${escapeHtml(c.utr_reference)}` : (c.notes && c.notes.startsWith("Reverted:") ? escapeHtml(c.notes) : 'Due: 10th of month'));
 
       return `
         <div class="contrib-card">
@@ -333,37 +335,75 @@ function renderFund() {
     }).join("");
   }
 
-  // Render Fund Ledger (Inflows & Disbursements)
+  // Render Fund Ledger (Inflows, Spending & Reversals)
   if (!state.fundTransactions.length) {
     $("fund-transactions-list").innerHTML = '<p class="muted">No fund activity recorded yet.</p>';
   } else {
     $("fund-transactions-list").innerHTML = state.fundTransactions.map(tx => {
       const txType = tx.transaction_type || tx.type || "";
+      const isReversed = tx.status === "reversed" || txType === "contribution_reversal";
       const isInflow = txType === "contribution_inflow" || txType === "contribution_credit" || (txType === "adjustment" && tx.adjustment_type === "credit");
       const sign = isInflow ? "+" : "-";
       const cls = isInflow ? "positive-text" : "disb-amount-negative";
+      const canRevertDisb = isAdmin && txType === "disbursement" && tx.status !== "reversed";
+      const kindLabel = txType === "contribution_reversal"
+        ? "Reverted"
+        : isInflow
+          ? (isReversed ? "Inflow · Reversed" : "Contribution Inflow")
+          : (isReversed ? "Spending · Reversed" : "Fund Spending");
       return `
-        <div class="disb-card">
+        <div class="disb-card" style="${isReversed ? 'opacity:0.55;' : ''}">
           <div>
-            <b>${escapeHtml(tx.description || tx.recipient_name || 'Fund Transaction')}</b>
-            <small>${tx.created_at ? tx.created_at.slice(0, 10) : ''} · ${isInflow ? 'Contribution Inflow' : 'Fund Spending'}</small>
+            <b style="${isReversed ? 'text-decoration:line-through;' : ''}">${escapeHtml(tx.description || tx.recipient_name || 'Fund Transaction')}</b>
+            <small>${tx.created_at ? tx.created_at.slice(0, 10) : ''} · ${kindLabel}</small>
           </div>
-          <span class="${cls}">${sign}${money(tx.amount)}</span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="${cls}" style="${isReversed ? 'text-decoration:line-through;' : ''}">${sign}${money(tx.amount)}</span>
+            ${canRevertDisb ? `<button class="secondary-btn btn-sm" onclick="revertDisbursement('${tx.id}')">↺ Revert</button>` : ''}
+          </div>
         </div>
       `;
     }).join("");
   }
 }
 
-// 1-Click Fast Direct Verification by Admin
 window.directVerifyContribution = async function(contribId) {
   try {
     await api(`/groups/${encodeURIComponent(state.groupCode)}/kitty/contributions/${contribId}/verify`, {
       method: "PUT",
     });
     toast("Payment marked as verified and added to fund!");
-    await refreshFund();
-    renderOverview();
+    await syncDashboard();
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.revertContribution = async function(contribId) {
+  const reason = window.prompt("Reason for reverting this verified payment (leave default or edit):", "Recorded in error");
+  if (reason === null) return;
+  try {
+    const res = await api(`/groups/${encodeURIComponent(state.groupCode)}/kitty/contributions/${contribId}/revert`, {
+      method: "POST",
+      body: JSON.stringify({ reason: reason.trim() || "Recorded in error" }),
+    });
+    toast(res.message || "Payment reverted and fund balance updated.");
+    await syncDashboard();
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.revertDisbursement = async function(txId) {
+  const reason = window.prompt("Reason for reverting this fund spending:", "Recorded in error");
+  if (reason === null) return;
+  try {
+    const res = await api(`/groups/${encodeURIComponent(state.groupCode)}/kitty/disbursements/${txId}/revert`, {
+      method: "POST",
+      body: JSON.stringify({ reason: reason.trim() || "Recorded in error" }),
+    });
+    toast(res.message || "Fund spending reverted.");
+    await syncDashboard();
   } catch (e) {
     toast(e.message);
   }
@@ -406,8 +446,7 @@ async function submitAdminCollection(ev) {
     $("admin-collect-dialog").close();
     $("collect-notes").value = "";
     toast(res.message || "Payment recorded successfully!");
-    await refreshFund();
-    renderOverview();
+    await syncDashboard();
   } catch (e) {
     error.textContent = e.message;
   } finally {
@@ -443,7 +482,7 @@ async function submitFundReference(ev) {
     });
     $("fund-submit-dialog").close();
     toast("Reference submitted! Admin will confirm.");
-    await refreshFund();
+    await syncDashboard();
   } catch (e) {
     error.textContent = e.message;
   }
@@ -474,8 +513,7 @@ async function submitDisbursement(ev) {
     });
     $("fund-disbursement-dialog").close();
     toast("Payment recorded and deducted from fund balance.");
-    await refreshFund();
-    renderOverview();
+    await syncDashboard();
   } catch (e) {
     error.textContent = e.message;
   }
@@ -484,20 +522,10 @@ async function submitDisbursement(ev) {
 /* ==================== EXPENSE SPLITTER MODULE ==================== */
 
 async function refreshExpenses() {
-  const code = encodeURIComponent(state.groupCode);
-  const [expData, balData, settleData] = await Promise.all([
-    api(`/groups/${code}/expenses`),
-    api(`/groups/${code}/balances`),
-    api(`/groups/${code}/settlements`).catch(() => ({ settlements: [] })),
-  ]);
-  state.expenses = expData.expenses || [];
-  state.balances = balData.balances || Object.fromEntries((balData.member_balances || []).map(b => [b.user_id, b.net_balance]));
-  state.settlements = settleData.settlements || [];
-  renderExpenses(balData);
-  renderOverviewBalances();
+  await syncDashboard();
 }
 
-function renderExpenses(balData) {
+function renderExpenses(balData = state._lastBalancesData || {}) {
   const activeExpenses = state.expenses.filter(x => x.status !== "reversed");
   const total = activeExpenses.reduce((s, x) => s + Number(x.amount || 0), 0);
   $("stat-expenses").textContent = money(total);
@@ -505,7 +533,7 @@ function renderExpenses(balData) {
 
   const myId = state.user?.id;
   const isAdmin = state.user?.role === "admin";
-  const myBal = Number(state.balances[myId] || 0);
+  const myBal = Number((state.balances || {})[myId] || 0);
   $("you-are-owed").textContent = myBal > 0 ? money(myBal) : "₹0";
   $("you-owe").textContent = myBal < 0 ? money(Math.abs(myBal)) : "₹0";
 
@@ -529,16 +557,20 @@ function renderExpenses(balData) {
       };
       const icon = categoryIcons[e.category] || "○";
       const canReverse = !isReversed && (e.created_by === myId || isAdmin);
+      const hasReceiptOrItems = Boolean(e.receipt_image || (e.receipt_items && e.receipt_items.length));
       return `
         <div class="expense-row-item" style="${isReversed ? 'opacity:0.55;' : ''}">
           <div class="expense-icon-badge">${icon}</div>
           <div class="expense-main-info">
             <b style="${isReversed ? 'text-decoration:line-through;' : ''}">${escapeHtml(e.title)}</b>
-            <small>Paid by ${escapeHtml(payerName)} · ${e.expense_date ? e.expense_date.slice(0, 10) : ''} · ${escapeHtml(e.category || 'Expense')}${isReversed ? ' · Reversed' : ''}</small>
+            <small>Paid by ${escapeHtml(payerName)} · ${e.expense_date ? e.expense_date.slice(0, 10) : ''} · ${escapeHtml(e.category || 'Expense')}${e.split_type === 'itemized' ? ' · Itemized' : ''}${isReversed ? ' · Reversed' : ''}</small>
           </div>
           <div class="expense-amount-side">
             <strong>${money(e.amount)}</strong>
-            ${canReverse ? `<button class="secondary-btn btn-sm" style="margin-top:4px;padding:2px 8px;min-height:24px;font-size:11px;" onclick="reverseExpense('${e.id}')">Reverse</button>` : `<small>${escapeHtml(e.split_type)}</small>`}
+            <div style="display:flex;gap:4px;justify-content:flex-end;margin-top:4px;">
+              ${hasReceiptOrItems ? `<button class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" onclick="viewExpenseReceipt('${e.id}')">Bill</button>` : ''}
+              ${canReverse ? `<button class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" onclick="reverseExpense('${e.id}')">Reverse</button>` : ''}
+            </div>
           </div>
         </div>
       `;
@@ -590,7 +622,7 @@ function renderExpenses(balData) {
     }).join("");
   }
 
-  // Render Recorded Settlements & Confirmations
+  // Render Recorded Settlements & Confirmations / Reversals
   const recBox = $("recorded-settlements-list");
   if (recBox) {
     if (!state.settlements.length) {
@@ -598,13 +630,17 @@ function renderExpenses(balData) {
     } else {
       recBox.innerHTML = state.settlements.map(s => {
         const isConfirmed = s.status === "confirmed";
-        const canConfirm = !isConfirmed && (s.to_user_id === myId || isAdmin);
+        const isReversed = s.status === "reversed";
+        const canConfirm = !isConfirmed && !isReversed && (s.to_user_id === myId || isAdmin);
+        const canRevert = !isReversed && isAdmin;
+        const statusTxt = isReversed ? "Reversed" : (isConfirmed ? "Confirmed" : "Pending");
         return `
-          <div class="settle-item">
-            <span><b>${escapeHtml(s.from_name)}</b> → <b>${escapeHtml(s.to_name)}</b> <small class="muted">(${isConfirmed ? 'Confirmed' : 'Pending'})</small></span>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <strong>${money(s.amount)}</strong>
+          <div class="settle-item" style="${isReversed ? 'opacity:0.55;' : ''}">
+            <span><b>${escapeHtml(s.from_name)}</b> → <b>${escapeHtml(s.to_name)}</b> <small class="muted">(${statusTxt})</small></span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <strong style="${isReversed ? 'text-decoration:line-through;' : ''}">${money(s.amount)}</strong>
               ${canConfirm ? `<button class="settle-btn" onclick="confirmSettlement('${s.id}')">Confirm</button>` : ''}
+              ${canRevert ? `<button class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" onclick="revertSettlement('${s.id}')">↺ Revert</button>` : ''}
             </div>
           </div>
         `;
@@ -619,8 +655,7 @@ window.reverseExpense = async function(expenseId) {
       method: "POST",
     });
     toast("Expense reversed and balances recalculated.");
-    await refreshExpenses();
-    renderOverview();
+    await syncDashboard();
   } catch (e) {
     toast(e.message);
   }
@@ -632,11 +667,55 @@ window.confirmSettlement = async function(settlementId) {
       method: "PATCH",
     });
     toast("Settlement confirmed and balances updated!");
-    await refreshExpenses();
-    renderOverview();
+    await syncDashboard();
   } catch (e) {
     toast(e.message);
   }
+};
+
+window.revertSettlement = async function(settlementId) {
+  const reason = window.prompt("Reason for reverting this settlement:", "Recorded in error");
+  if (reason === null) return;
+  try {
+    const res = await api(`/groups/${encodeURIComponent(state.groupCode)}/settlements/${settlementId}/revert`, {
+      method: "POST",
+      body: JSON.stringify({ reason: reason.trim() || "Recorded in error" }),
+    });
+    toast(res.message || "Settlement reverted and balances recalculated.");
+    await syncDashboard();
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.viewExpenseReceipt = function(expenseId) {
+  const e = state.expenses.find(x => x.id === expenseId);
+  if (!e) return;
+  $("receipt-view-title").textContent = `${e.title} (${money(e.amount)})`;
+  const parts = [];
+  if (e.receipt_image) {
+    parts.push(`<img src="${e.receipt_image}" alt="Receipt photo" class="bill-thumb" style="max-height:360px;margin-bottom:12px;">`);
+  }
+  if (e.receipt_items && e.receipt_items.length) {
+    parts.push(`<span class="eyebrow-accent">WHO ATE WHAT BREAKDOWN</span>`);
+    parts.push(
+      e.receipt_items.map(it => {
+        const who = (it.shared_by || []).map(uid => state.members.find(m => m.id === uid)?.name || "Member").join(", ");
+        return `<div class="disb-card"><div><b>${escapeHtml(it.name)}</b><small>Shared by: ${escapeHtml(who)}</small></div><strong>${money(it.amount)}</strong></div>`;
+      }).join("")
+    );
+  }
+  if (e.splits && e.splits.length) {
+    parts.push(`<span class="eyebrow-accent" style="margin-top:12px;">FINAL MEMBER SHARES</span>`);
+    parts.push(
+      e.splits.map(sp => {
+        const nm = state.members.find(m => m.id === sp.user_id)?.name || "Member";
+        return `<div class="balance-item-row"><span>${escapeHtml(nm)}</span><b>${money(sp.share_amount)}</b></div>`;
+      }).join("")
+    );
+  }
+  $("receipt-view-body").innerHTML = parts.join("") || '<p class="muted">No receipt details stored.</p>';
+  $("receipt-view-dialog").showModal();
 };
 
 // Participant Chips Selection
@@ -683,6 +762,20 @@ function renderSplitEditor() {
   const mode = $("split-type").value;
   const selected = [...$("expense-participants").selectedOptions];
   const box = $("custom-splits");
+  const itemBox = $("itemized-editor");
+
+  if (mode === "itemized") {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    itemBox?.classList.remove("hidden");
+    if ($("itemized-rows") && !$("itemized-rows").children.length) {
+      addBillItemRow({ name: "", amount: "" });
+    }
+    recalculateItemizedBill();
+    return;
+  }
+
+  itemBox?.classList.add("hidden");
   if (mode === "equal") {
     box.classList.add("hidden");
     box.innerHTML = "";
@@ -697,13 +790,189 @@ function renderSplitEditor() {
   `).join("") || '<small class="muted">Select participants first.</small>';
 }
 
+function addBillItemRow(item = {}) {
+  const container = $("itemized-rows");
+  if (!container) return;
+  const allIds = state.members.map(m => m.id);
+  const selectedConsumers = new Set(item.shared_by && item.shared_by.length ? item.shared_by : allIds);
+
+  const row = document.createElement("div");
+  row.className = "itemized-row";
+  row.innerHTML = `
+    <div class="itemized-row-top">
+      <input type="text" class="bill-item-name" placeholder="Dish / Item (e.g. Pasta)" value="${escapeHtml(item.name || '')}">
+      <input type="number" min="1" step="1" class="bill-item-price" placeholder="₹" value="${item.amount || ''}">
+      <button type="button" class="secondary-btn btn-sm" style="padding:0;justify-content:center;" onclick="this.closest('.itemized-row').remove(); recalculateItemizedBill();">×</button>
+    </div>
+    <div class="itemized-members-row">
+      ${state.members.map(m => `
+        <button type="button" class="item-chip ${selectedConsumers.has(m.id) ? 'selected' : ''}" data-uid="${m.id}">${escapeHtml(m.name)}</button>
+      `).join("")}
+    </div>
+  `;
+  row.querySelectorAll(".item-chip").forEach(btn => {
+    btn.addEventListener("click", () => {
+      btn.classList.toggle("selected");
+      recalculateItemizedBill();
+    });
+  });
+  row.querySelector(".bill-item-price").addEventListener("input", recalculateItemizedBill);
+  container.appendChild(row);
+  recalculateItemizedBill();
+}
+
+function collectBillItems() {
+  const items = [];
+  document.querySelectorAll(".itemized-row").forEach(row => {
+    const name = row.querySelector(".bill-item-name")?.value.trim() || "";
+    const amount = Number(row.querySelector(".bill-item-price")?.value || 0);
+    const sharedBy = [...row.querySelectorAll(".item-chip.selected")].map(b => b.dataset.uid);
+    if (name && amount > 0 && sharedBy.length) {
+      items.push({ name, amount: Math.round(amount), shared_by: sharedBy });
+    }
+  });
+  return items;
+}
+
+window.recalculateItemizedBill = function() {
+  const mode = $("split-type")?.value;
+  if (mode !== "itemized") return;
+  const preview = $("itemized-summary-preview");
+  const items = collectBillItems();
+  const tax = Math.max(0, Math.round(Number($("itemized-tax")?.value || 0)));
+
+  if (!items.length) {
+    if (preview) preview.textContent = "Add dishes/items and tap who ate each one.";
+    return;
+  }
+
+  const perUser = Object.fromEntries(state.members.map(m => [m.id, 0]));
+  let itemsTotal = 0;
+  items.forEach(it => {
+    itemsTotal += it.amount;
+    const base = Math.floor(it.amount / it.shared_by.length);
+    const rem = it.amount % it.shared_by.length;
+    it.shared_by.forEach((uid, idx) => {
+      if (uid in perUser) perUser[uid] += base + (idx < rem ? 1 : 0);
+    });
+  });
+
+  if (tax > 0 && itemsTotal > 0) {
+    const taxAlloc = state.members.map(m => {
+      const exact = tax * (perUser[m.id] / itemsTotal);
+      const floored = Math.floor(exact);
+      return { id: m.id, floored, frac: exact - floored };
+    });
+    const remTax = tax - taxAlloc.reduce((s, x) => s + x.floored, 0);
+    [...taxAlloc].sort((a, b) => b.frac - a.frac).slice(0, remTax).forEach(x => { x.floored += 1; });
+    taxAlloc.forEach(x => { perUser[x.id] += x.floored; });
+  }
+
+  const grandTotal = itemsTotal + tax;
+  $("expense-amount").value = grandTotal;
+  const breakdown = state.members
+    .filter(m => perUser[m.id] > 0)
+    .map(m => `${escapeHtml(m.name)}: <b>${money(perUser[m.id])}</b>`)
+    .join(" · ");
+  if (preview) preview.innerHTML = `Total: <b>${money(grandTotal)}</b><br>${breakdown || 'Select members on items'}`;
+};
+
+function compressBillImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read bill image."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file."));
+      img.onload = () => {
+        const maxDim = 960;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", 0.72));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function clearBillPhoto() {
+  state.receiptImage = null;
+  if ($("expense-receipt-input")) $("expense-receipt-input").value = "";
+  $("bill-photo-preview-wrap")?.classList.add("hidden");
+  $("scan-bill-btn")?.classList.add("hidden");
+  $("clear-bill-photo-btn")?.classList.add("hidden");
+}
+
+async function scanOrExtractBill(useImage = false) {
+  const error = $("expense-form-error");
+  error.textContent = "";
+  const rawText = $("bill-paste-text")?.value || "";
+  if (useImage && !state.receiptImage) {
+    error.textContent = "Upload a bill photo first.";
+    return;
+  }
+  if (!useImage && !rawText.trim() && !state.receiptImage) {
+    error.textContent = "Paste bill text or upload a bill photo first.";
+    return;
+  }
+
+  try {
+    toast("Extracting bill items...");
+    const res = await api(`/groups/${encodeURIComponent(state.groupCode)}/expenses/parse-bill`, {
+      method: "POST",
+      body: JSON.stringify({
+        receipt_image: useImage ? state.receiptImage : null,
+        raw_text: rawText,
+      }),
+    });
+    if (res.title && !$("expense-title").value.trim()) {
+      $("expense-title").value = res.title;
+    }
+    if (res.category) {
+      $("expense-category").value = res.category;
+    }
+    $("split-type").value = "itemized";
+    if (res.items && res.items.length) {
+      $("itemized-rows").innerHTML = "";
+      res.items.forEach(it => addBillItemRow(it));
+      if ($("itemized-tax")) $("itemized-tax").value = res.tax_amount || 0;
+      toast(`Extracted ${res.items.length} item(s). Tap who ate what below!`);
+    } else if (res.note) {
+      toast(res.note);
+    } else {
+      toast("No lines detected — add dishes below while viewing the uploaded photo.");
+    }
+    renderSplitEditor();
+  } catch (e) {
+    error.textContent = e.message;
+  }
+}
+
 function openExpenseModal() {
   if (!state.members.length) {
     toast("Member list is loading...");
     return;
   }
+  $("expense-title").value = "";
+  $("expense-amount").value = "";
+  $("expense-notes").value = "";
   $("expense-date").value = dateToday();
+  $("split-type").value = "equal";
   $("expense-form-error").textContent = "";
+  if ($("itemized-rows")) $("itemized-rows").innerHTML = "";
+  if ($("itemized-tax")) $("itemized-tax").value = 0;
+  if ($("bill-paste-text")) $("bill-paste-text").value = "";
+  clearBillPhoto();
   selectAllParticipants(true);
   $("expense-dialog").showModal();
 }
@@ -712,6 +981,8 @@ async function submitExpense(ev) {
   ev.preventDefault();
   const error = $("expense-form-error");
   error.textContent = "";
+  const submitBtn = ev.target.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = true;
 
   try {
     const participants = [...$("expense-participants").selectedOptions].map(o => o.value);
@@ -723,11 +994,26 @@ async function submitExpense(ev) {
       paid_by_user_id: $("expense-payer").value,
       split_type: splitType,
       participant_user_ids: participants,
+      receipt_image: state.receiptImage || null,
       expense_date: $("expense-date").value,
       notes: $("expense-notes").value.trim(),
     };
 
-    if (!payload.participant_user_ids.length) {
+    if (splitType === "itemized") {
+      recalculateItemizedBill();
+      const billItems = collectBillItems();
+      const tax = Math.max(0, Math.round(Number($("itemized-tax")?.value || 0)));
+      if (!billItems.length) {
+        error.textContent = "Add at least one bill item and assign who shared it.";
+        return;
+      }
+      const derivedSet = new Set([payload.paid_by_user_id]);
+      billItems.forEach(it => it.shared_by.forEach(uid => derivedSet.add(uid)));
+      payload.participant_user_ids = [...derivedSet];
+      payload.receipt_items = billItems;
+      payload.tax_amount = tax;
+      payload.amount = Number($("expense-amount").value);
+    } else if (!payload.participant_user_ids.length) {
       error.textContent = "Select at least one participant sharing this expense.";
       return;
     }
@@ -767,10 +1053,11 @@ async function submitExpense(ev) {
 
     $("expense-dialog").close();
     toast("Expense saved and balances updated!");
-    await refreshExpenses();
-    renderOverview();
+    await syncDashboard();
   } catch (e) {
     error.textContent = e.message;
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
   }
 }
 
@@ -804,8 +1091,7 @@ async function submitSettlement(ev) {
     });
     $("settle-dialog").close();
     toast("Settlement recorded. Balances refreshed.");
-    await refreshExpenses();
-    renderOverview();
+    await syncDashboard();
   } catch (e) {
     error.textContent = e.message;
   }
@@ -915,11 +1201,159 @@ async function submitTripPlan(ev) {
     });
     $("trip-dialog").close();
     toast("Trip details saved!");
-    await loadApp();
+    await syncDashboard();
   } catch (e) {
     error.textContent = e.message;
   }
 }
+
+/* ==================== SAFAR AI TRIP & BUDGET PLANNER ==================== */
+
+function openAiPlannerDialog() {
+  const g = state.group || {};
+  $("ai-budget").value = g.planned_trip_budget || state.fundSummary?.fund_target || 96000;
+  $("ai-travelers").value = state.members.length || 4;
+  $("ai-start-date").value = g.trip_start_date || dateToday();
+  $("ai-planner-error").textContent = "";
+  $("ai-planner-dialog").showModal();
+}
+
+async function runAiPlanner(ev, overrideDestination = null) {
+  if (ev) ev.preventDefault();
+  const error = $("ai-planner-error");
+  error.textContent = "";
+  const btn = $("ai-generate-btn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Generating Safar Plan...";
+  }
+
+  try {
+    const dest = overrideDestination !== null ? overrideDestination : $("ai-destination").value.trim();
+    if (overrideDestination !== null) $("ai-destination").value = overrideDestination;
+    const plan = await api(`/groups/${encodeURIComponent(state.groupCode)}/ai/plan-trip`, {
+      method: "POST",
+      body: JSON.stringify({
+        origin_city: $("ai-origin").value.trim() || "Bengaluru",
+        destination: dest,
+        days: Number($("ai-days").value || 6),
+        travelers: Number($("ai-travelers").value || 4),
+        total_budget: Number($("ai-budget").value || 96000),
+        start_date: $("ai-start-date").value || null,
+        style: $("ai-style").value,
+        season: $("ai-season").value,
+        preferences: $("ai-preferences").value.trim(),
+      }),
+    });
+    state.lastAiPlan = plan;
+    renderAiPlanOutput(plan);
+  } catch (e) {
+    error.textContent = e.message;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "✦ Calculate Budget & Generate Plan";
+    }
+  }
+}
+
+function renderAiPlanOutput(plan) {
+  const out = $("ai-plan-output");
+  if (!out) return;
+  const bd = plan.breakdown || {};
+  const isAdmin = state.user?.role === "admin";
+  out.classList.remove("hidden");
+  out.innerHTML = `
+    <div class="ai-verdict-card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+        <div>
+          <span class="eyebrow-accent">${escapeHtml(plan.engine)} · ${escapeHtml(plan.recommended_mode)}</span>
+          <h3 style="font-size:16px;margin-top:2px;">${escapeHtml(plan.trip_title)}</h3>
+          <p class="muted" style="margin-top:4px;">${escapeHtml(plan.verdict)}</p>
+        </div>
+        <div style="text-align:right;white-space:nowrap;">
+          <small class="muted">EST. TOTAL</small>
+          <strong style="display:block;font-size:18px;">${money(plan.estimated_total)}</strong>
+          <small class="muted">${money(plan.per_person_cost)} / person</small>
+        </div>
+      </div>
+    </div>
+
+    <div class="ai-breakdown-grid">
+      <div class="ai-breakdown-cell"><small>Return Travel</small><strong>${money(bd.return_travel)}</strong></div>
+      <div class="ai-breakdown-cell"><small>Local Cab / SUV</small><strong>${money(bd.local_transit)}</strong></div>
+      <div class="ai-breakdown-cell"><small>Accommodation</small><strong>${money(bd.accommodation)}</strong></div>
+      <div class="ai-breakdown-cell"><small>Food &amp; Cafes</small><strong>${money(bd.food_and_dining)}</strong></div>
+      <div class="ai-breakdown-cell"><small>Permits &amp; Entry</small><strong>${money(bd.activities_and_permits)}</strong></div>
+      <div class="ai-breakdown-cell"><small>Safety Buffer</small><strong>${money(bd.emergency_buffer)}</strong></div>
+    </div>
+
+    <div>
+      <span class="eyebrow-accent">SUGGESTED STOPS (${plan.stops?.length || 0})</span>
+      <div class="disbursement-list" style="margin-top:6px;">
+        ${(plan.stops || []).map((s, idx) => `
+          <div class="disb-card">
+            <div>
+              <b>Stop ${idx + 1}: ${escapeHtml(s.destination)}</b>
+              <small>${s.arrival_date || ''} → ${s.departure_date || ''} · ${escapeHtml(s.transport || '')} · ${escapeHtml(s.accommodation || '')}</small>
+              <small>${escapeHtml(s.notes || '')}</small>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+
+    ${plan.recommendations && plan.recommendations.length ? `
+      <div>
+        <span class="eyebrow-accent">WHERE ELSE CAN WE GO FOR ${money(plan.target_budget)}?</span>
+        <div class="ai-reco-list" style="margin-top:6px;">
+          ${plan.recommendations.map(r => `
+            <button type="button" class="ai-reco-chip" onclick="selectAiReco('${escapeHtml(r.destination)}')">
+              <b>${escapeHtml(r.destination)}</b> · ${money(r.estimated_total)} <small class="muted">(${escapeHtml(r.fit_label)})</small>
+            </button>
+          `).join("")}
+        </div>
+      </div>
+    ` : ''}
+
+    ${isAdmin ? `<button type="button" class="primary-btn full" onclick="applyAiPlanToTrip()">✓ Apply Route &amp; Budget to Trip Itinerary</button>` : ''}
+  `;
+}
+
+window.selectAiReco = function(dest) {
+  runAiPlanner(null, dest);
+};
+
+window.applyAiPlanToTrip = async function() {
+  if (!state.lastAiPlan) return;
+  const p = state.lastAiPlan;
+  try {
+    await api(`/groups/${encodeURIComponent(state.groupCode)}/trip-plan`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        trip_title: p.trip_title,
+        trip_start_date: p.trip_start_date,
+        trip_end_date: p.trip_end_date,
+        planned_trip_budget: p.estimated_total,
+        notes: p.notes,
+        stops: (p.stops || []).map(s => ({
+          destination: s.destination,
+          arrival_date: s.arrival_date,
+          departure_date: s.departure_date,
+          transport: s.transport || "",
+          accommodation: s.accommodation || "",
+          notes: s.notes || "",
+        })),
+      }),
+    });
+    $("ai-planner-dialog").close();
+    toast("Safar AI plan applied to group itinerary!");
+    await syncDashboard();
+    renderTrip();
+  } catch (e) {
+    $("ai-planner-error").textContent = e.message;
+  }
+};
 
 /* ==================== AUDIT LOGS ==================== */
 
@@ -966,8 +1400,51 @@ function openPasswordModal() {
   if (label) {
     label.textContent = state.user?.name ? `Signed in as ${state.user.name} (${state.user.email || ""})` : "Signed in";
   }
+  const adminSection = $("admin-crew-phones-section");
+  if (adminSection) {
+    const isAdmin = state.user?.role === "admin";
+    adminSection.classList.toggle("hidden", !isAdmin);
+    if (isAdmin) renderCrewPhoneRows();
+  }
   $("password-dialog").showModal();
 }
+
+function renderCrewPhoneRows() {
+  const box = $("crew-phone-rows");
+  if (!box) return;
+  box.innerHTML = (state.members || []).map(m => `
+    <div class="crew-phone-row">
+      <span class="crew-phone-name">${escapeHtml(m.name)}</span>
+      <input type="tel" id="crew-phone-${m.id}" placeholder="10-digit mobile" value="${escapeHtml((m.phone || '').replace('+91', ''))}">
+      <button type="button" class="secondary-btn btn-sm" onclick="saveCrewMemberPhone('${m.id}', '${escapeHtml(m.name)}')">Save</button>
+    </div>
+  `).join("");
+}
+
+window.saveCrewMemberPhone = async function(userId, memberName) {
+  const inp = $(`crew-phone-${userId}`);
+  const phone = inp ? inp.value.trim() : "";
+  if (!phone) {
+    toast(`Enter a 10-digit mobile number for ${memberName}.`);
+    return;
+  }
+  try {
+    const res = await api(`/admin/members/${encodeURIComponent(userId)}/phone`, {
+      method: "PUT",
+      body: JSON.stringify({ phone }),
+    });
+    const mem = state.members.find(m => m.id === userId);
+    if (mem) mem.phone = res.phone;
+    if (state.user && state.user.id === userId) {
+      state.user.phone = res.phone;
+      $("pwd-phone").value = res.phone.replace("+91", "");
+      localStorage.setItem("edith_user", JSON.stringify(state.user));
+    }
+    toast(`${memberName}'s mobile saved (${res.phone}) for SMS automation!`);
+  } catch (e) {
+    toast(e.message || "Failed to update phone");
+  }
+};
 
 async function savePhoneNumber() {
   const phone = $("pwd-phone").value.trim();
@@ -1083,12 +1560,35 @@ $("refresh-btn")?.addEventListener("click", async () => {
   toast("Synced with database");
 });
 
-// Expense Form & Participants
+// Expense Form, Bill Upload & Itemized Participants
 $("open-expense-modal")?.addEventListener("click", openExpenseModal);
 $("expense-form")?.addEventListener("submit", submitExpense);
 $("split-type")?.addEventListener("change", renderSplitEditor);
 $("select-all-participants")?.addEventListener("click", () => selectAllParticipants(true));
 $("clear-participants")?.addEventListener("click", () => selectAllParticipants(false));
+$("add-bill-item-btn")?.addEventListener("click", () => addBillItemRow({ name: "", amount: "" }));
+$("itemized-tax")?.addEventListener("input", recalculateItemizedBill);
+$("scan-bill-btn")?.addEventListener("click", () => scanOrExtractBill(true));
+$("extract-text-bill-btn")?.addEventListener("click", () => scanOrExtractBill(false));
+$("clear-bill-photo-btn")?.addEventListener("click", clearBillPhoto);
+$("expense-receipt-input")?.addEventListener("change", async (ev) => {
+  const file = ev.target.files?.[0];
+  if (!file) {
+    clearBillPhoto();
+    return;
+  }
+  try {
+    state.receiptImage = await compressBillImage(file);
+    $("bill-photo-preview").src = state.receiptImage;
+    $("bill-photo-preview-wrap")?.classList.remove("hidden");
+    $("scan-bill-btn")?.classList.remove("hidden");
+    $("clear-bill-photo-btn")?.classList.remove("hidden");
+    toast("Bill photo attached! Tap 'Scan Bill' or assign items.");
+  } catch (e) {
+    toast(e.message);
+    clearBillPhoto();
+  }
+});
 
 // Admin Direct Collection Modal
 $("admin-collect-btn")?.addEventListener("click", openAdminCollectModal);
@@ -1111,13 +1611,16 @@ $("toggle-all-contributions-btn")?.addEventListener("click", () => {
 // Settlement Form
 $("settle-form")?.addEventListener("submit", submitSettlement);
 
-// Trip Plan
+// Trip Plan & Safar AI Planner
 $("edit-trip-btn")?.addEventListener("click", openTripDialog);
+$("open-ai-planner-btn")?.addEventListener("click", openAiPlannerDialog);
+$("ai-planner-form")?.addEventListener("submit", runAiPlanner);
 $("add-stop-btn")?.addEventListener("click", () => addStopInputRow());
 $("trip-form")?.addEventListener("submit", submitTripPlan);
 
-// Password Change & Mobile Profile
+// Password Change & Crew SMS Roster
 $("open-password-btn")?.addEventListener("click", openPasswordModal);
+$("manage-phones-btn")?.addEventListener("click", openPasswordModal);
 $("sidebar-password-btn")?.addEventListener("click", openPasswordModal);
 $("quick-action-password")?.addEventListener("click", openPasswordModal);
 $("sidebar-profile-card")?.addEventListener("click", openPasswordModal);

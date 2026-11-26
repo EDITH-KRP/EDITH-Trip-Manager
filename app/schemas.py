@@ -70,16 +70,46 @@ class ExpenseSplitInput(BaseModel):
     share_percentage: float | None = Field(default=None, ge=0, le=100)
 
 
+class ReceiptItemInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    amount: int = Field(gt=0, le=100000000)
+    shared_by: list[str] = Field(min_length=1, max_length=4)
+
+
 class ExpenseCreate(BaseModel):
     title: str = Field(min_length=2, max_length=120)
     category: str = Field(default="Other", max_length=40)
     amount: int = Field(gt=0, le=100000000)
     paid_by_user_id: str
-    split_type: str = Field(default="equal", pattern=r"^(equal|custom|percentage)$")
+    split_type: str = Field(default="equal", pattern=r"^(equal|custom|percentage|itemized)$")
     participant_user_ids: list[str] = Field(min_length=1, max_length=4)
     splits: list[ExpenseSplitInput] | None = None
+    receipt_items: list[ReceiptItemInput] | None = None
+    receipt_image: str | None = Field(default=None, max_length=350000)
+    tax_amount: int = Field(default=0, ge=0, le=10000000)
     expense_date: date
     notes: str = Field(default="", max_length=1000)
+
+
+class BillParseRequest(BaseModel):
+    receipt_image: str | None = Field(default=None, max_length=600000)
+    raw_text: str = Field(default="", max_length=5000)
+
+
+class RevertReasonRequest(BaseModel):
+    reason: str = Field(default="Reversed by administrator due to error", min_length=2, max_length=300)
+
+
+class AITripPlanRequest(BaseModel):
+    origin_city: str = Field(default="Bengaluru", min_length=2, max_length=80)
+    destination: str = Field(default="", max_length=120)
+    days: int = Field(default=6, ge=1, le=21)
+    travelers: int = Field(default=4, ge=1, le=12)
+    total_budget: int = Field(default=96000, ge=2000, le=10000000)
+    start_date: date | None = None
+    style: str = Field(default="balanced", pattern=r"^(budget|balanced|comfort)$")
+    season: str = Field(default="regular", pattern=r"^(offseason|regular|peak)$")
+    preferences: str = Field(default="", max_length=500)
 
 
 class SettlementCreate(BaseModel):

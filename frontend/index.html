@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="description" content="Private travel fund, multi-stop itinerary, and shared expense splitter.">
   <title>EDITH — Trip Manager</title>
-  <link rel="stylesheet" href="css/style.css?v=2.2">
+  <link rel="stylesheet" href="css/style.css?v=2.3">
 </head>
 <body>
   <!-- AUTHENTICATION SCREEN -->
@@ -231,7 +231,8 @@
             <p class="muted">Monthly savings contributions from all 4 members (₹2,000/month each).</p>
           </div>
           <div class="section-actions">
-            <button id="send-sms-reminders-btn" class="secondary-btn hidden" title="Automated SMS: send payment reminders to members with pending contributions">⚡ Send SMS Reminders</button>
+            <button id="manage-phones-btn" class="secondary-btn hidden" title="Manage Crew Mobile Numbers">Crew Phones</button>
+            <button id="send-sms-reminders-btn" class="secondary-btn hidden" title="Automated SMS: send payment reminders to members with pending contributions">Send SMS Reminders</button>
             <button id="admin-collect-btn" class="primary-btn hidden">＋ Record Member Payment</button>
             <button id="open-disbursement-modal" class="secondary-btn hidden">－ Record Fund Spending</button>
           </div>
@@ -360,7 +361,10 @@
             <h1>Trip Itinerary</h1>
             <p class="muted">Multi-stop route, destinations, travel dates, and stays.</p>
           </div>
-          <button id="edit-trip-btn" class="primary-btn">Edit Route</button>
+          <div class="section-actions">
+            <button id="open-ai-planner-btn" class="secondary-btn">✦ AI Trip Planner</button>
+            <button id="edit-trip-btn" class="primary-btn">Edit Route</button>
+          </div>
         </div>
 
         <article class="panel">
@@ -448,16 +452,54 @@
           </div>
         </div>
         <div id="expense-participants-chips" class="participant-chips-grid"></div>
-        <select id="expense-participants" multiple class="hidden" required></select>
+        <select id="expense-participants" multiple class="hidden"></select>
       </div>
 
       <label>Split Method
         <select id="split-type">
           <option value="equal">Equally</option>
+          <option value="itemized">By Bill Item (Who Ate What)</option>
           <option value="custom">Custom Amounts</option>
           <option value="percentage">Percentages</option>
         </select>
       </label>
+
+      <!-- Bill Photo Upload & Optional Scanner -->
+      <div class="bill-upload-box">
+        <div class="participant-chips-toolbar">
+          <span class="label-text">Bill Photo (Optional)</span>
+          <div class="chip-shortcuts">
+            <button type="button" id="scan-bill-btn" class="chip-shortcut-btn hidden">Scan Bill</button>
+            <button type="button" id="clear-bill-photo-btn" class="chip-shortcut-btn hidden">Clear</button>
+          </div>
+        </div>
+        <input id="expense-receipt-input" type="file" accept="image/*" style="margin-top:4px;padding:7px;">
+        <div id="bill-photo-preview-wrap" class="hidden" style="margin-top:8px;">
+          <img id="bill-photo-preview" alt="Uploaded bill preview" class="bill-thumb">
+        </div>
+      </div>
+
+      <!-- Itemized "Who Ate What" Editor -->
+      <div id="itemized-editor" class="split-editor hidden">
+        <div class="participant-chips-toolbar">
+          <span class="label-text">Assign Items (Tap who shared each item)</span>
+          <button type="button" id="add-bill-item-btn" class="chip-shortcut-btn">＋ Add Item</button>
+        </div>
+        <div id="itemized-paste-wrap" style="margin-bottom:8px;">
+          <div style="display:flex;gap:6px;">
+            <textarea id="bill-paste-text" rows="2" placeholder="Optional: paste bill text (e.g. Pasta 450&#10;Naan 180&#10;GST 40) and click Extract" style="margin-top:0;flex:1;"></textarea>
+            <button type="button" id="extract-text-bill-btn" class="secondary-btn btn-sm">Extract</button>
+          </div>
+        </div>
+        <div id="itemized-rows" class="itemized-rows"></div>
+        <div class="form-row" style="margin-top:8px;align-items:center;">
+          <label style="margin-top:0;">Tax / GST / Delivery (₹)
+            <input id="itemized-tax" type="number" min="0" step="1" value="0">
+          </label>
+          <div class="itemized-summary-box" id="itemized-summary-preview">Add items to calculate shares</div>
+        </div>
+      </div>
+
       <div id="custom-splits" class="split-editor hidden"></div>
 
       <label>Notes (Optional)
@@ -700,6 +742,13 @@
         <span id="phone-saved-msg" class="tiny muted" style="display:block;margin-top:4px;">Used to dispatch automated SMS for pending savings, shares &amp; itinerary.</span>
       </div>
 
+      <!-- Admin: Manage Crew Phone Numbers for Automation -->
+      <div id="admin-crew-phones-section" class="hidden" style="border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:16px;">
+        <span class="eyebrow-accent">ADMIN SMS ROSTER</span>
+        <p class="tiny muted" style="margin-bottom:10px;">Add or update mobile numbers for all crew members so daily SMS alerts run automatically.</p>
+        <div id="crew-phone-rows" class="crew-phone-list"></div>
+      </div>
+
       <!-- Password Change -->
       <form id="password-form">
         <label>Current Password
@@ -725,7 +774,92 @@
     </div>
   </dialog>
 
+  <!-- AI Safar Trip & Budget Planner Modal -->
+  <dialog id="ai-planner-dialog" class="modal">
+    <div class="modal-drag-handle"></div>
+    <div class="modal-card wide-modal">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow-accent">SAFAR AI PLANNER</span>
+          <h2>India Trip &amp; Budget AI</h2>
+          <small class="muted">Calculates return travel, stays, meals &amp; builds a full multi-stop itinerary.</small>
+        </div>
+        <button type="button" class="close-btn" data-close="ai-planner-dialog" aria-label="Close">×</button>
+      </div>
+
+      <form id="ai-planner-form">
+        <div class="form-row">
+          <label>Starting From (City)
+            <input id="ai-origin" required value="Bengaluru" placeholder="e.g. Bengaluru, Delhi, Mumbai">
+          </label>
+          <label>Destination (or blank to auto-suggest)
+            <input id="ai-destination" placeholder="e.g. Manali, Goa, Kerala or blank">
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label>Total Group Budget (₹)
+            <input id="ai-budget" type="number" min="2000" step="500" required value="96000">
+          </label>
+          <label>Duration (Days)
+            <input id="ai-days" type="number" min="1" max="21" required value="6">
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label>Travel Style
+            <select id="ai-style">
+              <option value="budget">Budget (Hostels / 3AC / Bus)</option>
+              <option value="balanced" selected>Balanced (Hotels / SUV / Flights)</option>
+              <option value="comfort">Comfort (Boutique Stays / Flights)</option>
+            </select>
+          </label>
+          <label>Season
+            <select id="ai-season">
+              <option value="offseason">Off-Season (-15%)</option>
+              <option value="regular" selected>Regular Season</option>
+              <option value="peak">Peak Season (+25%)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="form-row">
+          <label>Start Date
+            <input id="ai-start-date" type="date">
+          </label>
+          <label>Crew Size
+            <input id="ai-travelers" type="number" min="1" max="12" value="4" required>
+          </label>
+        </div>
+
+        <label>Preferences / Vibe (Optional)
+          <input id="ai-preferences" placeholder="e.g. mountains, road trip, cafes, adventure">
+        </label>
+
+        <p id="ai-planner-error" class="error-text"></p>
+        <button class="primary-btn full" type="submit" id="ai-generate-btn">✦ Calculate Budget &amp; Generate Plan</button>
+      </form>
+
+      <div id="ai-plan-output" class="ai-plan-output hidden"></div>
+    </div>
+  </dialog>
+
+  <!-- Receipt Bill Photo & Breakdown Modal -->
+  <dialog id="receipt-view-dialog" class="modal">
+    <div class="modal-drag-handle"></div>
+    <div class="modal-card wide-modal">
+      <div class="modal-head">
+        <div>
+          <span class="eyebrow-accent">ATTACHED BILL</span>
+          <h2 id="receipt-view-title">Expense Receipt</h2>
+        </div>
+        <button type="button" class="close-btn" data-close="receipt-view-dialog" aria-label="Close">×</button>
+      </div>
+      <div id="receipt-view-body"></div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" role="status"></div>
-  <script src="js/app.js?v=2.2"></script>
+  <script src="js/app.js?v=2.3"></script>
 </body>
 </html>

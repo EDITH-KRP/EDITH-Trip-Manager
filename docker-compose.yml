@@ -1,18 +1,39 @@
-version: '3.8'
-
 services:
-  app:
+  app-1:
     build: .
-    container_name: edith_trip_manager
     restart: unless-stopped
-    ports:
-      - "8000:8000"
     env_file:
       - .env
     environment:
       - ENVIRONMENT=production
+      - WEB_CONCURRENCY=2
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 30s
       timeout: 5s
       retries: 3
+
+  app-2:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - ENVIRONMENT=production
+      - WEB_CONCURRENCY=2
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  loadbalancer:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on:
+      - app-1
+      - app-2
+    ports:
+      - "8000:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro

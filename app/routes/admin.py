@@ -99,6 +99,8 @@ async def admin_list_audit_logs(
         query["resource_type"] = resource_type
     if action:
         query["action"] = action
+    else:
+        query["action"] = {"$ne": "worker_slot"}
 
     cursor = db.audit_logs.find(query).sort("timestamp", -1).limit(limit)
     logs = []

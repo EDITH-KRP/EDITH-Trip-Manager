@@ -29,13 +29,17 @@ from app.schemas import (
     KittyReconcileRequest,
     ExpenseCreate,
     ExpenseSplitInput,
+    ReceiptItemInput,
+    BillParseRequest,
+    RevertReasonRequest,
+    AITripPlanRequest,
     SettlementCreate,
     TripPlanUpdate,
     TripStop,
 )
 from app.routes.auth import login, change_password, update_phone
 from app.routes.admin import admin_list_audit_logs, admin_update_member_phone
-from app.routes.groups import group_summary, update_trip_plan, list_group_members
+from app.routes.groups import group_summary, update_trip_plan, list_group_members, bootstrap_group_workspace, ai_generate_trip_plan
 from app.routes.kitty import (
     get_kitty_summary,
     get_all_contributions,
@@ -44,20 +48,25 @@ from app.routes.kitty import (
     submit_contribution_payment,
     verify_contribution_payment,
     reject_contribution_payment,
+    revert_contribution_payment,
     create_kitty_disbursement,
+    revert_kitty_disbursement,
     list_kitty_transactions,
     reconcile_kitty_balance,
     trigger_contribution_reminders,
 )
 from app.routes.expenses import (
     add_expense,
+    parse_bill_items,
     reverse_expense,
     list_expenses,
     get_balances,
     record_settlement,
     confirm_settlement,
+    revert_settlement,
 )
 from app.routes.admin import admin_list_audit_logs
+from app.server import resolve_worker_count
 from fastapi import HTTPException
 
 # Test reporter helper
@@ -854,10 +863,155 @@ async def run_all_feature_tests():
         )
         runner.check(rec_adj["adjustment_applied"] is True and rec_adj["status"] == "balanced", "Custodian reconciliation adjustment persisted cleanly", rec_adj["status"])
 
+        # =====================================================================
+        # FEATURE 9: SAFAR AI PLANNER, BILL PHOTO ITEMIZED SPLIT, REVERTS & LB
+        # =====================================================================
+        runner.section("9. Safar AI Planner, Itemized Bill Photo Split, Reverts & Load Balancing")
+
+        # 1. Cluster Load Balancing & Slot Claim Coordination
+        slot_key = f"test_cluster_slot_{int(time.time())}"
+        claim1 = await db.try_claim_slot(slot_key)
+        claim2 = await db.try_claim_slot(slot_key)
+        runner.check(claim1 is True and claim2 is False, "Cluster advisory slot claim executes once across replicas")
+
+        old_env_url = os.environ.get("SUPABASE_DB_URL", "")
+        runner.check(resolve_worker_count() == 1, "SQLite mode safely uses 1 ASGI worker")
+        os.environ["SUPABASE_DB_URL"] = "postgresql://postgres.demo:pass@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+        runner.check(resolve_worker_count() >= 2, "PostgreSQL mode launches multi-worker load-balanced ASGI", f"{resolve_worker_count()} workers")
+        os.environ["SUPABASE_DB_URL"] = old_env_url
+
+        # 2. Safar AI Trip & Budget Planner (Explicit & Reverse Budget)
+        ai_goa = await ai_generate_trip_plan(
+            "EDITH-TRIP-01",
+            AITripPlanRequest(origin_city="Bengaluru", destination="Goa", days=5, travelers=4, total_budget=65000, style="balanced", season="regular"),
+            user=prajwal_admin,
+        )
+        bd = ai_goa["breakdown"]
+        bd_sum = sum(bd.values())
+        runner.check(ai_goa["estimated_total"] == bd_sum and bd_sum > 0, "Safar AI Goa plan cost breakdown sums accurately", f"₹{bd_sum:,}")
+        runner.check(len(ai_goa["stops"]) >= 2 and ai_goa["per_person_cost"] > 0, "Safar AI plan includes multi-stop itinerary & per-person cost")
+
+        ai_reverse = await ai_generate_trip_plan(
+            "EDITH-TRIP-01",
+            AITripPlanRequest(origin_city="Delhi", destination="", days=4, travelers=4, total_budget=40000, style="budget", season="offseason"),
+            user=parichay_member,
+        )
+        runner.check(len(ai_reverse["recommendations"]) >= 3 and bool(ai_reverse["destination"]), "Safar Reverse Budgeting ranks affordable Indian circuits", ai_reverse["destination"])
+
+        # 3. Receipt Text Extraction & Itemized "Who Ate What" Auto-Splitter + Photo Attachment
+        parsed_bill = await parse_bill_items(
+            "EDITH-TRIP-01",
+            BillParseRequest(raw_text="Butter Chicken 420\n4x Butter Naan 160\nMasala Chai 120\nGST 5% 35\nTotal 735"),
+            user=parichay_member,
+        )
+        runner.check(len(parsed_bill["items"]) == 3 and parsed_bill["tax_amount"] == 35, "Smart bill text extractor separated 3 dishes + ₹35 GST")
+
+        # Test mismatched total rejection
+        try:
+            await add_expense(
+                "EDITH-TRIP-01",
+                ExpenseCreate(
+                    title="Invalid Itemized Total",
+                    amount=999,
+                    expense_date=date.today(),
+                    paid_by_user_id=p_id,
+                    split_type="itemized",
+                    participant_user_ids=[p_id, pa_id],
+                    receipt_items=[ReceiptItemInput(name="Pizza", amount=500, shared_by=[p_id, pa_id])],
+                    tax_amount=0,
+                ),
+                user=prajwal_admin,
+            )
+            runner.check(False, "Itemized sum mismatch must be rejected")
+        except HTTPException as e:
+            runner.check(e.status_code == 422, "Itemized amount mismatch rejected cleanly with 422")
+
+        fake_jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/"
+        itemized_exp = await add_expense(
+            "EDITH-TRIP-01",
+            ExpenseCreate(
+                title="Cafe Bill with Photo",
+                amount=735,
+                expense_date=date.today(),
+                paid_by_user_id=p_id,
+                category="Food & Dining",
+                split_type="itemized",
+                participant_user_ids=[p_id, pa_id, s_id, n_id],
+                receipt_items=[
+                    ReceiptItemInput(name="Butter Chicken", amount=420, shared_by=[p_id, pa_id]),
+                    ReceiptItemInput(name="Butter Naan", amount=160, shared_by=[p_id, pa_id, s_id, n_id]),
+                    ReceiptItemInput(name="Masala Chai", amount=120, shared_by=[s_id, n_id]),
+                ],
+                tax_amount=35,
+                receipt_image=fake_jpeg,
+            ),
+            user=prajwal_admin,
+        )
+        splits_sum = sum(s["share_amount"] for s in itemized_exp["expense"]["splits"])
+        runner.check(splits_sum == 735 and itemized_exp["expense"]["receipt_image"] == fake_jpeg, "Itemized bill + photo saved with exact ₹735 split total")
+        # Cleanly reverse this temporary itemized expense so downstream baseline balances stay exact
+        await reverse_expense("EDITH-TRIP-01", itemized_exp["id"], reason="Cleanup pre-restart test item", user=prajwal_admin)
+
+        # 4. Admin Payment Reverts (Verified Contribution, Fund Disbursement & Settlement)
+        rec_temp = await admin_record_collection(
+            "EDITH-TRIP-01",
+            AdminCollectPayment(user_id=pa_id, month_index=2, amount=2000, payment_mode="Cash"),
+            admin=prajwal_admin,
+        )
+        temp_cid = rec_temp["contribution_id"]
+
+        # Member blocked from reverting payment
+        try:
+            await revert_contribution_payment("EDITH-TRIP-01", temp_cid, RevertReasonRequest(reason="Hack"), admin=parichay_member)
+            runner.check(False, "Regular member must not revert payments")
+        except HTTPException as e:
+            runner.check(e.status_code == 403, "Contribution revert blocked for regular member (403 Forbidden)")
+
+        rev_c_res = await revert_contribution_payment("EDITH-TRIP-01", temp_cid, RevertReasonRequest(reason="Wrong entry"), admin=prajwal_admin)
+        after_rev_sum = await get_kitty_summary("EDITH-TRIP-01", user=prajwal_admin)
+        reverted_c_row = await db.contributions.find_one({"_id": ObjectId(temp_cid)})
+        runner.check(after_rev_sum["fund_collected"] == 10000 and reverted_c_row["status"] == "pending", "Admin revert restored contribution to pending and deducted ₹2,000", rev_c_res["message"])
+
+        # Fund disbursement revert test
+        disb_temp = await create_kitty_disbursement(
+            "EDITH-TRIP-01",
+            KittyDisbursementCreate(amount=1000, category="other", description="Temp error advance", recipient="Test", disbursement_date=date.today()),
+            admin=prajwal_admin,
+        )
+        try:
+            await revert_kitty_disbursement("EDITH-TRIP-01", disb_temp["id"], RevertReasonRequest(reason="No"), admin=parichay_member)
+            runner.check(False, "Member must not revert disbursements")
+        except HTTPException as e:
+            runner.check(e.status_code == 403, "Disbursement revert blocked for regular member (403 Forbidden)")
+        rev_d_res = await revert_kitty_disbursement("EDITH-TRIP-01", disb_temp["id"], RevertReasonRequest(reason="Cancelled booking"), admin=prajwal_admin)
+        runner.check(rev_d_res["new_balance"] == 8000, "Admin disbursement revert restored ₹1,000 back to fund balance", f"₹{rev_d_res['new_balance']:,}")
+
+        # Settlement revert test
+        set_tmp = await record_settlement(
+            "EDITH-TRIP-01",
+            SettlementCreate(from_user_id=s_id, to_user_id=p_id, amount=200, settlement_date=date.today()),
+            user=srujan_member,
+        )
+        await confirm_settlement("EDITH-TRIP-01", set_tmp["id"], user=prajwal_admin)
+        rev_s_res = await revert_settlement("EDITH-TRIP-01", set_tmp["id"], RevertReasonRequest(reason="Duplicate settlement"), user=prajwal_admin)
+        rev_s_doc = await db.settlements.find_one({"_id": ObjectId(set_tmp["id"])})
+        runner.check(rev_s_doc["status"] == "reversed" and "200" in rev_s_res["message"], "Admin settlement revert marked settlement reversed")
+
+        # 5. Unified Single-Call /bootstrap Verification
+        boot = await bootstrap_group_workspace("EDITH-TRIP-01", user=prajwal_admin)
+        runner.check(
+            boot["group"]["group_code"] == "EDITH-TRIP-01"
+            and len(boot["members"]) == 4
+            and len(boot["my_contributions"]) == 12
+            and len(boot["all_contributions"]) == 48
+            and boot["fund_summary"]["fund_collected"] == 10000,
+            "Single-call /bootstrap returns full synchronized state cleanly",
+        )
+
     # =====================================================================
-    # FEATURE 9: LIVE HTTP API PERSISTENCE ACROSS SERVER RESTART & REFRESH
+    # FEATURE 10: LIVE HTTP PERSISTENCE ACROSS SERVER RESTART & REFRESH
     # =====================================================================
-    runner.section("9. Live HTTP Persistence Across Server Restarts & Refresh Contracts")
+    runner.section("10. Live HTTP Persistence, Bootstrap, GZip & New Features Across Restarts")
 
     import socket
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -886,14 +1040,19 @@ async def run_all_feature_tests():
         proc.terminate()
         raise RuntimeError("Test uvicorn server did not become healthy in time")
 
-    def http_req(path, method="GET", token=None, body=None):
-        hdrs = {"Content-Type": "application/json"}
+    def http_req(path, method="GET", token=None, body=None, extra_headers=None):
+        hdrs = {"Content-Type": "application/json", **(extra_headers or {})}
         if token:
             hdrs["Authorization"] = f"Bearer {token}"
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(f"{base_url}{path}", data=data, headers=hdrs, method=method)
         with local_opener.open(req, timeout=5) as resp:
-            return resp.status, dict(resp.headers), json.loads(resp.read().decode())
+            raw_bytes = resp.read()
+            ce = resp.headers.get("Content-Encoding", "")
+            if "gzip" in ce.lower():
+                import gzip
+                raw_bytes = gzip.decompress(raw_bytes)
+            return resp.status, dict(resp.headers), json.loads(raw_bytes.decode())
 
     proc1 = start_uvicorn()
     try:
@@ -909,9 +1068,30 @@ async def run_all_feature_tests():
         cc = hdrs.get("Cache-Control", hdrs.get("cache-control", ""))
         runner.check("no-store" in cc.lower(), "API responses include Cache-Control: no-store against stale refresh", cc)
 
-        # 2. Check /api/v1/info & UI contracts
+        # 2. Check /api/v1/info & single-call /bootstrap with GZip compression
         _, _, info_resp = http_req("/api/v1/info", "GET", token=tok)
         runner.check("is_supabase" in info_resp and "database_mode" in info_resp, "/api/v1/info returns database_mode & is_supabase metadata")
+        st_b, hdrs_b, boot_http = http_req("/api/v1/groups/EDITH-TRIP-01/bootstrap", "GET", token=tok, extra_headers={"Accept-Encoding": "gzip"})
+        runner.check(st_b == 200 and len(boot_http["members"]) == 4 and "gzip" in hdrs_b.get("Content-Encoding", hdrs_b.get("content-encoding", "")).lower(), "Live HTTP /bootstrap serves full workspace compressed via GZip")
+
+        # 2b. Live HTTP Safar AI Trip Planner & Itemized Bill Split with Photo
+        _, _, ai_http = http_req("/api/v1/groups/EDITH-TRIP-01/ai/plan-trip", "POST", token=tok, body={"origin_city": "Mumbai", "destination": "Goa", "days": 4, "travelers": 4, "total_budget": 50000})
+        runner.check(ai_http["destination"] and len(ai_http["stops"]) >= 2, "Live HTTP /ai/plan-trip generated Goa plan")
+
+        item_body = {
+            "title": "Live HTTP Dinner Photo",
+            "category": "Food & Dining",
+            "amount": 500,
+            "paid_by_user_id": next(m["id"] for m in boot_http["members"] if m["name"] == "Prajwal"),
+            "split_type": "itemized",
+            "participant_user_ids": [next(m["id"] for m in boot_http["members"] if m["name"] == "Prajwal"), next(m["id"] for m in boot_http["members"] if m["name"] == "Parichay")],
+            "receipt_items": [{"name": "Pasta", "amount": 500, "shared_by": [next(m["id"] for m in boot_http["members"] if m["name"] == "Prajwal"), next(m["id"] for m in boot_http["members"] if m["name"] == "Parichay")]}],
+            "tax_amount": 0,
+            "receipt_image": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/",
+            "expense_date": date.today().isoformat(),
+        }
+        st_it, _, _ = http_req("/api/v1/groups/EDITH-TRIP-01/expenses", "POST", token=tok, body=item_body)
+        runner.check(st_it == 201, "Live HTTP itemized bill photo expense saved")
 
         # 3. Record Month 3 contribution for Prajwal via admin-collect HTTP endpoint
         _, _, members_resp = http_req("/api/v1/groups/EDITH-TRIP-01/members", "GET", token=tok)
@@ -969,7 +1149,11 @@ async def run_all_feature_tests():
                      f"Collected: ₹{post_sum['fund_collected']}, Balance: ₹{post_sum['kitty_balance']}")
 
         _, _, post_bal = http_req("/api/v1/groups/EDITH-TRIP-01/balances", "GET", token=tok)
-        runner.check(post_bal["total_expenses"] == 10200, "Post-restart shared expenses retained", f"Total: ₹{post_bal['total_expenses']}")
+        runner.check(post_bal["total_expenses"] == 10700, "Post-restart shared expenses (incl. itemized bill photo) retained", f"Total: ₹{post_bal['total_expenses']}")
+
+        _, _, post_boot = http_req("/api/v1/groups/EDITH-TRIP-01/bootstrap", "GET", token=tok)
+        live_item_exp = next((e for e in post_boot["expenses"] if e["title"] == "Live HTTP Dinner Photo"), None)
+        runner.check(live_item_exp is not None and bool(live_item_exp.get("receipt_image")), "Post-restart /bootstrap retains attached receipt photo & itemized items")
 
         _, _, post_my = http_req("/api/v1/groups/EDITH-TRIP-01/kitty/contributions/my", "GET", token=tok)
         m3_row = next(c for c in post_my["contributions"] if c["month_index"] == 3)

@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -93,11 +94,13 @@ async def send_notification(
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=8) as response:
-                resp_json = json.loads(response.read().decode())
-                provider_id = resp_json.get("request_id", provider_id)
-                dispatch_status = "sent"
-                print(f"[SMS Gateway] Dispatched to {clean_phone}: {resp_json}")
+            def _dispatch():
+                with urllib.request.urlopen(req, timeout=8) as response:
+                    return json.loads(response.read().decode())
+            resp_json = await asyncio.to_thread(_dispatch)
+            provider_id = resp_json.get("request_id", provider_id)
+            dispatch_status = "sent"
+            print(f"[SMS Gateway] Dispatched to {clean_phone}: {resp_json}")
         except Exception as exc:
             dispatch_status = "failed"
             error_detail = str(exc)
