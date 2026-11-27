@@ -539,6 +539,21 @@ async def admin_record_collection(
         notes=f"Admin directly recorded Month {payload.month_index} collection of Rs {amt:,} from {member_name}",
     )
 
+    if member and member.get("phone"):
+        bal_data = await get_kitty_balance_data(db, str(group["_id"]))
+        await send_notification(
+            db=db,
+            recipient_user_id=payload.user_id,
+            phone_number=member.get("phone"),
+            template_name="EDT_VERIFIED_02",
+            variables={
+                "member_name": member_name,
+                "amount": amt,
+                "utr": payload.payment_mode or "DIRECT",
+                "total": bal_data["current_balance"],
+            },
+        )
+
     return {
         "message": f"Recorded ₹{amt:,} from {member_name} for Month {payload.month_index} successfully.",
         "contribution_id": contrib_id,
@@ -945,6 +960,8 @@ async def trigger_contribution_reminders(
         user_lookup = {str(u["_id"]): u async for u in u_cursor}
 
     dispatched = 0
+    failed = 0
+    last_error = None
     members_notified = []
     for c in pending_rows:
         member = user_lookup.get(c["user_id"])
@@ -957,7 +974,7 @@ async def trigger_contribution_reminders(
             else:
                 due_str = "10th"
 
-            await send_notification(
+            notif = await send_notification(
                 db=db,
                 recipient_user_id=c["user_id"],
                 phone_number=member.get("phone"),
@@ -970,13 +987,27 @@ async def trigger_contribution_reminders(
                     "custodian_vpa": group.get("custody_holder_name", "Prajwal"),
                 },
             )
-            dispatched += 1
-            members_notified.append(member.get("name", "Member"))
+            if notif.get("status") == "failed":
+                failed += 1
+                last_error = notif.get("error_detail") or "Gateway error"
+            else:
+                dispatched += 1
+                members_notified.append(member.get("name", "Member"))
 
     names_str = ", ".join(members_notified) if members_notified else "no members with phone numbers"
+    if failed and not dispatched:
+        msg = f"Failed to send {failed} SMS reminder(s): {last_error}"
+    elif failed:
+        msg = f"Reminders dispatched to {dispatched} member(s) ({names_str}) for Month {month_index}; {failed} failed ({last_error})"
+    elif dispatched == 0:
+        msg = f"No pending members for Month {month_index} have mobile numbers saved yet — open Crew Phones first."
+    else:
+        msg = f"Reminders dispatched to {dispatched} member(s) ({names_str}) for Month {month_index}"
+
     return {
-        "message": f"Reminders dispatched to {dispatched} member(s) ({names_str}) for Month {month_index}",
+        "message": msg,
         "count": dispatched,
         "dispatched": dispatched,
+        "failed": failed,
         "month_index": month_index,
     }

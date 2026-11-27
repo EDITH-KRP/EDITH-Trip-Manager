@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -67,14 +68,23 @@ async def _post_json(url: str, payload: dict[str, Any], hdrs: dict[str, str]) ->
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", **hdrs},
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "EDITH-Trip-Manager/2.0",
+            **hdrs,
+        },
         method="POST",
     )
 
     def _send():
-        with urllib.request.urlopen(req, timeout=8) as response:
-            raw = response.read().decode("utf-8")
-            return json.loads(raw) if raw else {"ok": True}
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                raw = response.read().decode("utf-8")
+                return json.loads(raw) if raw else {"ok": True}
+        except urllib.error.HTTPError as he:
+            detail = he.read().decode("utf-8", "ignore")[:300]
+            raise RuntimeError(f"HTTP {he.code} from {url}: {detail or he.reason}") from he
 
     return await asyncio.to_thread(_send)
 
@@ -112,22 +122,30 @@ async def send_notification(
 
     if settings.sms_enabled and provider != "simulation":
         try:
-            if provider == "textbee" and settings.textbee_api_key and e164_phone:
+            tb_key = (settings.textbee_api_key or "").strip()
+            tb_device = (settings.textbee_device_id or "").strip()
+            sg_user = (settings.sms_gate_username or "").strip()
+            sg_pass = (settings.sms_gate_password or "").strip()
+            f2s_key = (settings.sms_gateway_api_key or "").strip()
+            tg_tok = (settings.telegram_bot_token or "").strip()
+            tg_chat = (settings.telegram_chat_id or "").strip()
+
+            if provider == "textbee" and tb_key and e164_phone:
                 body: dict[str, Any] = {
                     "recipients": [e164_phone],
                     "message": message_body,
                 }
-                if settings.textbee_device_id:
-                    body["deviceId"] = settings.textbee_device_id
+                if tb_device:
+                    body["deviceId"] = tb_device
                 resp = await _post_json(
                     "https://api.textbee.dev/api/v1/gateway/send-sms",
                     body,
-                    {"x-api-key": settings.textbee_api_key},
+                    {"x-api-key": tb_key},
                 )
                 provider_id = str(resp.get("data", {}).get("_id") or resp.get("id") or f"TB-{notification_id[:8]}")
                 dispatch_status = "sent"
-            elif provider == "smsgate" and settings.sms_gate_username and settings.sms_gate_password and e164_phone:
-                creds = base64.b64encode(f"{settings.sms_gate_username}:{settings.sms_gate_password}".encode()).decode()
+            elif provider == "smsgate" and sg_user and sg_pass and e164_phone:
+                creds = base64.b64encode(f"{sg_user}:{sg_pass}".encode()).decode()
                 resp = await _post_json(
                     settings.sms_gate_url,
                     {"textMessage": {"text": message_body}, "phoneNumbers": [e164_phone]},
@@ -135,7 +153,7 @@ async def send_notification(
                 )
                 provider_id = str(resp.get("id") or f"SG-{notification_id[:8]}")
                 dispatch_status = "sent"
-            elif provider == "fast2sms" and settings.sms_gateway_api_key and ten_digit:
+            elif provider == "fast2sms" and f2s_key and ten_digit:
                 if settings.sms_entity_id:
                     payload_data = {
                         "route": "dlt",
@@ -156,15 +174,15 @@ async def send_notification(
                 resp = await _post_json(
                     settings.sms_gateway_url,
                     payload_data,
-                    {"authorization": settings.sms_gateway_api_key},
+                    {"authorization": f2s_key},
                 )
                 provider_id = str(resp.get("request_id") or f"F2S-{notification_id[:8]}")
                 dispatch_status = "sent"
-            elif provider == "telegram" and settings.telegram_bot_token and settings.telegram_chat_id:
+            elif provider == "telegram" and tg_tok and tg_chat:
                 channel = "telegram"
                 resp = await _post_json(
-                    f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
-                    {"chat_id": settings.telegram_chat_id, "text": message_body},
+                    f"https://api.telegram.org/bot{tg_tok}/sendMessage",
+                    {"chat_id": tg_chat, "text": message_body},
                     {},
                 )
                 provider_id = f"TG-{resp.get('result', {}).get('message_id', notification_id[:8])}"

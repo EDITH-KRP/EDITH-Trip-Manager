@@ -6,8 +6,10 @@ from pathlib import Path
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WORKSPACE_ROOT))
 
-# Prioritize local SQLite database initialization for testing
+# Prioritize local SQLite & safe simulated notifications during automated testing
 os.environ["SUPABASE_DB_URL"] = ""
+os.environ["SMS_ENABLED"] = "false"
+os.environ["GEMINI_API_KEY"] = ""
 
 import asyncio
 import json
@@ -1039,6 +1041,7 @@ async def run_all_feature_tests():
             app_settings.sms_enabled,
             app_settings.sms_provider,
             app_settings.textbee_api_key,
+            app_settings.textbee_device_id,
             app_settings.sms_gate_username,
             app_settings.sms_gate_password,
             app_settings.telegram_bot_token,
@@ -1049,10 +1052,12 @@ async def run_all_feature_tests():
             app_settings.sms_enabled = True
             app_settings.sms_provider = "auto"
             app_settings.textbee_api_key = "tb_free_key"
+            app_settings.textbee_device_id = "dev_123"
             runner.check(resolve_sms_provider() == "textbee", "Auto-provider prioritizes free TextBee key")
             await send_notification(db, pa_id, "9876543210", "EDT_REMINDER_01", {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"})
 
             app_settings.textbee_api_key = ""
+            app_settings.textbee_device_id = ""
             app_settings.sms_gate_username = "sguser"
             app_settings.sms_gate_password = "sgpass"
             runner.check(resolve_sms_provider() == "smsgate", "Auto-provider switches to free Android SMS Gate")
@@ -1069,18 +1074,55 @@ async def run_all_feature_tests():
                 len(captured_calls) == 3
                 and "textbee.dev" in captured_calls[0]["url"]
                 and captured_calls[0]["body"]["recipients"] == ["+919876543210"]
+                and captured_calls[0]["body"]["deviceId"] == "dev_123"
                 and "api.sms-gate.app" in captured_calls[1]["url"]
                 and captured_calls[1]["body"]["phoneNumbers"] == ["+919876543210"]
                 and "api.telegram.org" in captured_calls[2]["url"]
                 and captured_calls[2]["body"]["chat_id"] == "-100123",
                 "Verified exact HTTP payloads for free TextBee, SMS Gate, and Telegram dispatchers",
             )
+
+            # Verify gateway HTTP errors surface cleanly inside error_detail
+            def _mock_http_error(req, timeout=10):
+                import io
+                raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b'{"message":"Invalid API key"}'))
+
+            urllib.request.urlopen = _mock_http_error
+            app_settings.telegram_bot_token = ""
+            app_settings.textbee_api_key = "bad_key"
+            fail_doc = await send_notification(db, pa_id, "9876543210", "EDT_REMINDER_01", {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"})
+            runner.check(fail_doc["status"] == "failed" and "Invalid API key" in (fail_doc.get("error_detail") or ""), "Gateway HTTP errors capture exact JSON error detail")
+
+            # Verify Gemini AQ. key header + Express Mode fallback + fenced JSON cleanup
+            from app.services.ai_planner import _call_gemini_json
+            gemini_urls = []
+            def _mock_gemini(req, timeout=18):
+                gemini_urls.append((req.full_url, dict(req.headers)))
+                if "generativelanguage.googleapis.com" in req.full_url:
+                    import io
+                    raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(b'{}'))
+                return _FakeResp(json.dumps({"candidates": [{"content": {"parts": [{"text": "```json\n{\"ok\": true}\n```"}]}}]}))
+            saved_gem = app_settings.gemini_api_key
+            try:
+                urllib.request.urlopen = _mock_gemini
+                app_settings.gemini_api_key = "AQ.test_key_123"
+                gem_out = _call_gemini_json([{"text": "hi"}])
+                runner.check(
+                    gem_out == {"ok": True}
+                    and len(gemini_urls) == 2
+                    and "aiplatform.googleapis.com" in gemini_urls[1][0]
+                    and gemini_urls[0][1].get("X-goog-api-key") == "AQ.test_key_123",
+                    "Gemini client supports AQ. keys via header + Vertex Express fallback",
+                )
+            finally:
+                app_settings.gemini_api_key = saved_gem
         finally:
             urllib.request.urlopen = orig_urlopen
             (
                 app_settings.sms_enabled,
                 app_settings.sms_provider,
                 app_settings.textbee_api_key,
+                app_settings.textbee_device_id,
                 app_settings.sms_gate_username,
                 app_settings.sms_gate_password,
                 app_settings.telegram_bot_token,
@@ -1097,7 +1139,7 @@ async def run_all_feature_tests():
         s.bind(("127.0.0.1", 0))
         free_port = s.getsockname()[1]
 
-    sub_env = {**os.environ, "SUPABASE_DB_URL": ""}
+    sub_env = {**os.environ, "SUPABASE_DB_URL": "", "SMS_ENABLED": "false", "GEMINI_API_KEY": ""}
     base_url = f"http://127.0.0.1:{free_port}"
     local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 

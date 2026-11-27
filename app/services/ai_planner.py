@@ -393,24 +393,46 @@ def _fallback_safar_plan(
 
 
 def _call_gemini_json(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if not settings.gemini_api_key:
+    api_key = (settings.gemini_api_key or "").strip().strip('"').strip("'")
+    if not api_key:
         return None
-    model = settings.gemini_model or "gemini-2.5-flash"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.gemini_api_key}"
+    model = (settings.gemini_model or "gemini-2.5-flash").strip()
     body = {
-        "contents": [{"parts": parts}],
+        "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4},
     }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=18) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
-    text_out = raw["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(text_out)
+    encoded_body = json.dumps(body).encode("utf-8")
+
+    # Supports both Google AI Studio (AQ./AIza keys) and Vertex AI Express Mode fallback
+    endpoints = [
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
+        f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent?key={api_key}",
+    ]
+    last_exc: Exception | None = None
+    for url in endpoints:
+        req = urllib.request.Request(
+            url,
+            data=encoded_body,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+                "User-Agent": "EDITH-Trip-Manager/2.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=18) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            text_out = raw["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if text_out.startswith("```"):
+                text_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_out, flags=re.IGNORECASE | re.DOTALL).strip()
+            return json.loads(text_out)
+        except Exception as exc:
+            last_exc = exc
+            continue
+    if last_exc:
+        raise last_exc
+    return None
 
 
 async def generate_safar_trip_plan(
