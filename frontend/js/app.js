@@ -137,8 +137,9 @@ function applyBootstrapPayload(data) {
   const banner = $("db-mode-banner");
   const isLocalHost = ["127.0.0.1", "localhost", ""].includes(window.location.hostname);
   if (banner && serverInfo && !serverInfo.is_supabase && !isLocalHost) {
+    const errSuffix = serverInfo.database_error ? ` Reason: ${serverInfo.database_error}` : "";
     $("db-mode-text").textContent =
-      "⚠ Running on temporary container storage (Supabase DB is disconnected). Recorded data resets when Render restarts — configure a valid SUPABASE_DB_URL (Session Pooler) in Render Environment.";
+      `⚠ Running on temporary container storage (Supabase DB is disconnected). Recorded data resets when Render restarts — configure a valid IPv4 Session Pooler SUPABASE_DB_URL in Render Environment.${errSuffix}`;
     banner.classList.remove("hidden");
   } else if (banner) {
     banner.classList.add("hidden");

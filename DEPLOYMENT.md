@@ -56,15 +56,16 @@ The production database is clean with zero dummy expenses, zero test disbursemen
 ### Step 3: Get Your Supabase Connection String (CRITICAL FOR RENDER)
 1. Click the **Connect** button at the top of your Supabase Dashboard (or go to **Project Settings** ➔ **Database**).
 2. Select **Method: Session pooler** (or **Transaction pooler**) — **DO NOT** use Direct Connection (`db.*.supabase.co:5432`) on Render Free Tier because Supabase direct endpoints are IPv6-only and Render requires IPv4!
-   - **Session Pooler (IPv4, Recommended for Render):**
+   - Also double-check your database password under **Project Settings** ➔ **Database** ➔ **Reset database password** if unsure (special characters like `@`, `#`, `?`, `/` inside a URL password must be URL-encoded or avoided).
+   - **Session Pooler (IPv4, Recommended for Render — copy exact host from Supabase, `aws-0` or `aws-1`):**
      ```text
-     postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-0-[REGION].pooler.supabase.com:5432/postgres
+     postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-[0|1]-[REGION].pooler.supabase.com:5432/postgres
      ```
    - **Transaction Pooler (IPv4, Port 6543):**
      ```text
-     postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-0-[REGION].pooler.supabase.com:6543/postgres
+     postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-[0|1]-[REGION].pooler.supabase.com:6543/postgres
      ```
-3. Verify your Render `/health` endpoint returns `"database": "supabase_postgresql"` (if it says `"local_sqlite"`, Render cannot reach your Supabase URL and data will reset on container restarts!).
+3. Verify your Render `/health` endpoint returns `"database": "supabase_postgresql"` (if it says `"local_sqlite"`, check `"database_error"` on `/health` to see the exact connection failure reason!).
 
 ---
 

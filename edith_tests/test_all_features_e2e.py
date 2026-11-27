@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, date, timezone
 from app.main import app, lifespan, health
-from app.database import get_database, ObjectId
+from app.database import get_database, ObjectId, _sanitize_db_error
 from app.schemas import (
     LoginRequest,
     PasswordChange,
@@ -999,15 +999,25 @@ async def run_all_feature_tests():
         rev_s_doc = await db.settlements.find_one({"_id": ObjectId(set_tmp["id"])})
         runner.check(rev_s_doc["status"] == "reversed" and "200" in rev_s_res["message"], "Admin settlement revert marked settlement reversed")
 
-        # 5. Unified Single-Call /bootstrap Verification
+        # 5. Unified Single-Call /bootstrap Verification & Sanitized DB Diagnostics
         boot = await bootstrap_group_workspace("EDITH-TRIP-01", user=prajwal_admin)
         runner.check(
             boot["group"]["group_code"] == "EDITH-TRIP-01"
             and len(boot["members"]) == 4
             and len(boot["my_contributions"]) == 12
             and len(boot["all_contributions"]) == 48
-            and boot["fund_summary"]["fund_collected"] == 10000,
+            and boot["fund_summary"]["fund_collected"] == 10000
+            and "database_error" in boot["server_info"],
             "Single-call /bootstrap returns full synchronized state cleanly",
+        )
+        scrubbed = _sanitize_db_error(
+            Exception('connection failed for postgresql://postgres:TopSecretPwd99@db.example.supabase.co:5432/postgres\n(Background on this error at https://sqlalche.me/e/20/e3q8)'),
+            'postgresql://postgres:TopSecretPwd99@db.example.supabase.co:5432/postgres',
+        )
+        runner.check(
+            "TopSecretPwd99" not in scrubbed and "***@" in scrubbed and "Background on this error" not in scrubbed,
+            "DB error sanitizer strips credentials/passwords from diagnostics",
+            scrubbed,
         )
 
         # 6. Free SMS Providers (TextBee Android SIM, SMS Gate & Telegram Bot Dispatch)
@@ -1137,9 +1147,11 @@ async def run_all_feature_tests():
         cc = hdrs.get("Cache-Control", hdrs.get("cache-control", ""))
         runner.check("no-store" in cc.lower(), "API responses include Cache-Control: no-store against stale refresh", cc)
 
-        # 2. Check /api/v1/info & single-call /bootstrap with GZip compression
+        # 2. Check /health, /api/v1/info & single-call /bootstrap with GZip compression
+        _, _, health_resp = http_req("/health", "GET")
+        runner.check("database_error" in health_resp and "database" in health_resp, "/health exposes database & sanitized database_error field")
         _, _, info_resp = http_req("/api/v1/info", "GET", token=tok)
-        runner.check("is_supabase" in info_resp and "database_mode" in info_resp, "/api/v1/info returns database_mode & is_supabase metadata")
+        runner.check("is_supabase" in info_resp and "database_mode" in info_resp and "database_error" in info_resp, "/api/v1/info returns database_mode, is_supabase & database_error metadata")
         st_b, hdrs_b, boot_http = http_req("/api/v1/groups/EDITH-TRIP-01/bootstrap", "GET", token=tok, extra_headers={"Accept-Encoding": "gzip"})
         runner.check(st_b == 200 and len(boot_http["members"]) == 4 and "gzip" in hdrs_b.get("Content-Encoding", hdrs_b.get("content-encoding", "")).lower(), "Live HTTP /bootstrap serves full workspace compressed via GZip")
 

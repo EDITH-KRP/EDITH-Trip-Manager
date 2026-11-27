@@ -304,6 +304,7 @@ async def health():
         "is_supabase": db.is_supabase,
         "environment": settings.environment,
         "database_connected": db_ok,
+        "database_error": None if db.is_supabase else db.connection_error,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -317,6 +318,7 @@ async def info():
         "database": "Supabase PostgreSQL" if db.is_supabase else "Local SQLite (data/edith.db)",
         "database_mode": "supabase_postgresql" if db.is_supabase else "local_sqlite",
         "is_supabase": db.is_supabase,
+        "database_error": None if db.is_supabase else db.connection_error,
         "environment": settings.environment,
         "docs": "/docs",
     }

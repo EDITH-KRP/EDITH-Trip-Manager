@@ -9,7 +9,8 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 10080
 
     # Supabase / PostgreSQL Connection
-    # Direct PostgreSQL URI or Connection Pooler: postgresql://postgres:[PASSWORD]@db.[REF].supabase.co:5432/postgres
+    # For Render/cloud IPv4 hosts, use Supabase Session Pooler URI copied from Dashboard -> Connect -> Session pooler:
+    # postgresql://postgres.[REF]:[PASSWORD]@aws-[0|1]-[REGION].pooler.supabase.com:5432/postgres
     supabase_url: str = ""
     supabase_key: str = ""
     supabase_db_url: str = ""

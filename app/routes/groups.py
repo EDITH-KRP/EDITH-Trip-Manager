@@ -76,7 +76,6 @@ async def create_group(payload: GroupCreate, admin=Depends(require_admin)):
         "trip_notes": payload.trip_notes,
         "created_by": str(admin["_id"]),
         "created_at": now,
-        "max_members": 4,
         "is_active": True,
     }
     try:
@@ -89,7 +88,9 @@ async def create_group(payload: GroupCreate, admin=Depends(require_admin)):
     await db.memberships.insert_one({
         "group_id": str(group_id),
         "user_id": str(admin["_id"]),
-        "created_at": now,
+        "role": admin.get("role", "admin"),
+        "joined_at": now,
+        "is_active": True,
     })
     created_group = {"_id": group_id, **document}
     await ensure_group_contributions(db, created_group, specific_user_id=str(admin["_id"]))
@@ -133,7 +134,9 @@ async def join_group(group_code: str, user=Depends(get_current_user)):
     membership = {
         "group_id": str(group["_id"]),
         "user_id": str(user["_id"]),
-        "created_at": datetime.now(timezone.utc),
+        "role": user.get("role", "member"),
+        "joined_at": datetime.now(timezone.utc),
+        "is_active": True,
     }
     try:
         await db.memberships.insert_one(membership)
@@ -570,6 +573,7 @@ async def bootstrap_group_workspace(group_code: str, user=Depends(get_current_us
         "server_info": {
             "is_supabase": db.is_supabase,
             "database_mode": "supabase_postgresql" if db.is_supabase else "local_sqlite",
+            "database_error": None if db.is_supabase else db.connection_error,
             "ai_vision_enabled": bool(settings.gemini_api_key),
         },
     }

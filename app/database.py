@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import uuid
 import logging
@@ -373,6 +374,20 @@ class TableCollection:
         return await asyncio.to_thread(self._count_sync, query)
 
 
+def _sanitize_db_error(exc: Exception, raw_url: str = "") -> str:
+    """Formats concise DB connection error text without ever exposing URL credentials/passwords."""
+    msg = str(exc)
+    # Remove SQLAlchemy background help URL lines and scrub any embedded URI passwords
+    first_line = msg.split("(Background on this error")[0].strip().splitlines()[0] if msg.strip() else "Connection failed"
+    cleaned = re.sub(r"://([^/@:\s]+):([^/@\s]+)@", r"://\1:***@", first_line)
+    # Also mask explicit password token extracted from raw_url if psycopg2 echoed it
+    if raw_url:
+        m = re.match(r"^[a-zA-Z0-9_+]+://[^/@:]+:([^/@]+)@", raw_url)
+        if m and m.group(1):
+            cleaned = cleaned.replace(m.group(1), "***")
+    return cleaned[:220]
+
+
 class DatabaseManager:
     def __init__(self):
         self.engine = None
@@ -412,7 +427,7 @@ class DatabaseManager:
         db_url = settings.supabase_db_url or settings.database_url
         self.connection_error = None
         if db_url and db_url.strip():
-            url = db_url.strip()
+            url = db_url.strip().strip('"').strip("'")
             # PostgreSQL URL normalizations for SQLAlchemy
             if url.startswith("postgres://"):
                 url = "postgresql+psycopg2://" + url[len("postgres://"):]
@@ -424,10 +439,10 @@ class DatabaseManager:
             try:
                 self.engine = create_engine(
                     url,
-                    pool_pre_ping=False,
-                    pool_size=3,
-                    max_overflow=5,
-                    pool_recycle=180,
+                    pool_pre_ping=True,
+                    pool_size=2,
+                    max_overflow=3,
+                    pool_recycle=150,
                     connect_args={"connect_timeout": 10},
                 )
                 # Test connection
@@ -441,11 +456,9 @@ class DatabaseManager:
                 self._init_tables()
                 return
             except Exception as exc:
-                # Store brief safe error message without exposing credentials
-                err_line = str(exc).split("\n")[0][:180]
-                self.connection_error = err_line
+                self.connection_error = _sanitize_db_error(exc, url)
                 print("\n" + "="*70)
-                print(f"⚠️ [Database Warning] Failed to connect to Supabase ({exc}).")
+                print(f"⚠️ [Database Warning] Failed to connect to Supabase ({self.connection_error}).")
                 print("  Falling back to local SQLite database...")
                 print("="*70 + "\n")
 
@@ -759,23 +772,29 @@ class DatabaseManager:
         """
         now_iso = datetime.now(timezone.utc).isoformat()
         marker_id = f"slot_{uuid.uuid5(uuid.NAMESPACE_DNS, slot_name).hex[:20]}"
-        with self.engine.begin() as conn:
-            if self.is_supabase:
-                conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": slot_name})
-            existing = conn.execute(
-                text("SELECT id FROM audit_logs WHERE action = 'worker_slot' AND resource_id = :rid LIMIT 1"),
-                {"rid": slot_name},
-            ).fetchone()
-            if existing:
-                return False
-            conn.execute(
-                text(
-                    "INSERT INTO audit_logs (id, timestamp, actor_id, actor_name, actor_role, action, resource_type, resource_id, notes) "
-                    "VALUES (:id, :ts, 'system', 'Worker', 'system', 'worker_slot', 'system', :rid, :notes)"
-                ),
-                {"id": marker_id, "ts": now_iso, "rid": slot_name, "notes": f"Claimed worker slot {slot_name}"},
-            )
-            return True
+        def _run():
+            with self.engine.begin() as conn:
+                if self.is_supabase:
+                    conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": slot_name})
+                existing = conn.execute(
+                    text("SELECT id FROM audit_logs WHERE action = 'worker_slot' AND resource_id = :rid LIMIT 1"),
+                    {"rid": slot_name},
+                ).fetchone()
+                if existing:
+                    return False
+                conn.execute(
+                    text(
+                        "INSERT INTO audit_logs (id, timestamp, actor_id, actor_name, actor_role, action, resource_type, resource_id, notes) "
+                        "VALUES (:id, :ts, 'system', 'Worker', 'system', 'worker_slot', 'system', :rid, :notes)"
+                    ),
+                    {"id": marker_id, "ts": now_iso, "rid": slot_name, "notes": f"Claimed worker slot {slot_name}"},
+                )
+                return True
+        try:
+            return _run()
+        except (OperationalError, InterfaceError, DBAPIError):
+            self.engine.dispose()
+            return _run()
 
     async def try_claim_slot(self, slot_name: str) -> bool:
         return await asyncio.to_thread(self._try_claim_slot_sync, slot_name)
