@@ -250,7 +250,7 @@ async def cloudflare_access_middleware(request: Request, call_next):
     if settings.cloudflare_access_enabled:
         path = request.url.path
         # Exclude public probes and health checks
-        if not path.startswith(("/health", "/docs", "/openapi.json", "/redoc", "/css", "/js")):
+        if not path.startswith(("/health", "/docs", "/openapi.json", "/redoc", "/css", "/js", "/img")):
             cf_email = request.headers.get("Cf-Access-Authenticated-User-Email")
             if not cf_email:
                 return JSONResponse(
@@ -282,10 +282,13 @@ frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
 if frontend_dir.exists():
     css_dir = frontend_dir / "css"
     js_dir = frontend_dir / "js"
+    img_dir = frontend_dir / "img"
     if css_dir.exists():
         app.mount("/css", StaticFiles(directory=str(css_dir)), name="css")
     if js_dir.exists():
         app.mount("/js", StaticFiles(directory=str(js_dir)), name="js")
+    if img_dir.exists():
+        app.mount("/img", StaticFiles(directory=str(img_dir)), name="img")
 
     @app.get("/", include_in_schema=False)
     @app.get("/guest", include_in_schema=False)

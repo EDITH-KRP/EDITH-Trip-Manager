@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="description" content="Private travel fund, multi-stop itinerary, and shared expense splitter.">
   <title>EDITH — Trip Manager</title>
-  <link rel="stylesheet" href="/css/style.css?v=2.5">
+  <link rel="stylesheet" href="/css/style.css?v=2.6">
 </head>
 <body>
   <!-- AUTHENTICATION SCREEN -->
@@ -51,9 +51,15 @@
         <div class="brand-badge mini">E</div>
         <div>
           <strong>EDITH TRIP MANAGER</strong>
-          <small class="muted" style="display:block;font-size:10px;">PORTFOLIO SHOWCASE &amp; SYSTEM ARCHITECTURE</small>
+          <small class="muted" style="display:block;font-size:10px;">PORTFOLIO SHOWCASE · MONOCHROME EDITION</small>
         </div>
       </div>
+      <nav class="guest-nav-links" aria-label="Showcase sections">
+        <button type="button" class="guest-nav-link" data-guest-scroll="guest-hero-section">Overview</button>
+        <button type="button" class="guest-nav-link" data-guest-scroll="guest-showcase-section">Showcase</button>
+        <button type="button" class="guest-nav-link" data-guest-scroll="guest-calc-section">Calculator</button>
+        <button type="button" class="guest-nav-link" data-guest-scroll="guest-arch-section">Architecture</button>
+      </nav>
       <div class="topbar-actions">
         <button id="guest-login-btn" type="button" class="secondary-btn btn-sm">Crew Sign In</button>
         <button id="guest-launch-demo-btn" type="button" class="primary-btn btn-sm">▶ Launch Live Demo</button>
@@ -61,50 +67,126 @@
     </header>
 
     <main class="guest-main">
-      <section class="guest-hero">
-        <span class="eyebrow-accent">FULL-STACK FINTECH &amp; TRAVEL APPLICATION</span>
-        <h1>Private Group Travel Treasury, Expense Splitter &amp; Safar AI Planner</h1>
-        <p class="muted guest-lead">
-          Built to manage a 4-member trip lifecycle: monthly pooled savings tracking with custody audit, out-of-pocket dish-level bill splitting with client-compressed receipt storage, minimum cash-flow settlement calculation, Indian budget planning, and zero-cost Android SIM SMS automation.
-        </p>
-        <div class="guest-hero-actions">
-          <button id="guest-hero-demo-btn" type="button" class="primary-btn">▶ Try Interactive Demo (Admin &amp; Member) →</button>
-          <button id="guest-hero-calc-btn" type="button" class="secondary-btn">✦ Test AI Trip Calculator Below</button>
-        </div>
-        <div class="guest-tech-pills">
-          <span class="badge-tag">FastAPI ASGI (Multi-Worker)</span>
-          <span class="badge-tag">Supabase PostgreSQL + SQLite WAL</span>
-          <span class="badge-tag">Argon2id + 7-Day JWT RBAC</span>
-          <span class="badge-tag">Safar AI + Gemini Vision OCR</span>
-          <span class="badge-tag">TextBee Android SIM SMS API</span>
-          <span class="badge-tag">Isolated Browser Sandbox</span>
+      <!-- KEYNOTE CINEMATIC HERO -->
+      <section id="guest-hero-section" class="guest-hero-cinema">
+        <img src="/img/hero-himalayas.jpg" alt="Monochrome Himalayan mountain pass in Spiti Valley" class="guest-hero-bg">
+        <div class="guest-hero-scrim" aria-hidden="true"></div>
+        <div class="guest-hero-inner">
+          <span class="eyebrow-accent">FULL-STACK FINTECH &amp; TRAVEL APPLICATION</span>
+          <h1>Plan Together.<br>Split Fair. Zero Noise.</h1>
+          <p class="guest-lead">
+            Built for a 4-member trip lifecycle: monthly pooled treasury with custody tracking, itemized restaurant OCR splitting, minimum cash-flow settlement, Indian budget estimation, and Android SIM SMS automation.
+          </p>
+          <div class="guest-hero-actions">
+            <button id="guest-hero-demo-btn" type="button" class="primary-btn guest-pill-btn">▶ Try Interactive Demo (Admin &amp; Member) →</button>
+            <button id="guest-hero-calc-btn" type="button" class="secondary-btn guest-pill-btn">✦ Test AI Trip Calculator Below</button>
+          </div>
+          <div class="guest-tech-pills">
+            <span class="badge-tag">FastAPI ASGI (Multi-Worker)</span>
+            <span class="badge-tag">Supabase PostgreSQL + SQLite WAL</span>
+            <span class="badge-tag">Argon2id + 7-Day JWT RBAC</span>
+            <span class="badge-tag">Safar AI + Gemini Vision OCR</span>
+            <span class="badge-tag">TextBee Android SIM SMS API</span>
+            <span class="badge-tag">Isolated Browser Sandbox</span>
+          </div>
         </div>
       </section>
 
-      <section class="guest-grid">
-        <article class="panel" style="margin-bottom:0;">
-          <span class="eyebrow-accent">01 · LEDGER SEPARATION</span>
+      <!-- APPLE-STYLE STUDIO HARDWARE SPOTLIGHT -->
+      <section id="guest-showcase-section" class="guest-spotlight">
+        <div class="guest-spotlight-media">
+          <img src="/img/showcase-studio.jpg" alt="Obsidian monochrome mobile trip interface and travel compass">
+          <div class="guest-media-fade" aria-hidden="true"></div>
+          <span class="guest-media-caption">SANDBOX STUDIO · ZERO-LEAK DEMO MODE</span>
+        </div>
+        <div class="guest-spotlight-copy">
+          <span class="eyebrow-accent">ENGINEERED FOR THE ROAD</span>
+          <h2>One obsidian workspace from first rupee saved to final settlement.</h2>
+          <p class="muted">
+            Switch live between Demo Admin and Demo Member views in your browser. Record monthly installments, scan itemized dinner bills, and settle crew balances with zero risk to production data.
+          </p>
+          <div class="guest-metric-strip">
+            <div class="guest-metric-cell">
+              <strong>Dual Ledger</strong>
+              <small class="muted">Pooled Savings ≠ Debts</small>
+            </div>
+            <div class="guest-metric-cell">
+              <strong>Argon2id + JWT</strong>
+              <small class="muted">7-Day Role-Guarded Auth</small>
+            </div>
+            <div class="guest-metric-cell">
+              <strong>Zero-Cost SMS</strong>
+              <small class="muted">TextBee SIM Gateway</small>
+            </div>
+            <div class="guest-metric-cell">
+              <strong>100% Isolated</strong>
+              <small class="muted">Browser In-Memory VM</small>
+            </div>
+          </div>
+          <div class="guest-spotlight-cta">
+            <button type="button" class="primary-btn guest-pill-btn" data-launch-demo>▶ Enter Live Demo Sandbox →</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ASYMMETRIC BENTO FEATURE SHOWCASE -->
+      <section class="guest-bento" aria-label="Core engineering capabilities">
+        <article class="guest-bento-card guest-bento-wide">
+          <div class="guest-bento-photo-wrap">
+            <img src="/img/sample-receipt.jpg" alt="Monochrome overhead café paper receipt next to espresso cup and pen" class="guest-bento-photo">
+            <span class="guest-photo-tag">VISION OCR · 720PX JPEG COMPRESSION</span>
+          </div>
+          <div class="guest-bento-wide-copy">
+            <span class="eyebrow-accent">01 · ITEMIZED OCR + GRAPH</span>
+            <h3>Snap the receipt. Split every dish fairly.</h3>
+            <p class="muted">
+              Compresses restaurant bills client-side before upload, assigns shared dishes and proportional GST per member, and computes the minimum-transfer debt settlement graph across the crew.
+            </p>
+            <div class="guest-mini-receipt">
+              <div class="guest-mini-row"><span>Woodfired Pizza x2</span><b>₹920</b></div>
+              <div class="guest-mini-row"><span>Tibetan Thukpa Bowl</span><b>₹380</b></div>
+              <div class="guest-mini-row guest-mini-total"><span>Proportional Crew Split</span><b>4 Members</b></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="guest-bento-card">
+          <span class="eyebrow-accent">02 · LEDGER SEPARATION</span>
           <h3>Dual-Ledger Financial Integrity</h3>
-          <p class="muted">Strictly separates pooled monthly savings inflows &amp; shared vendor advances from personal expense debts so group savings never distort member balances.</p>
+          <p class="muted">Strictly isolates pooled monthly savings inflows and shared vendor advances from out-of-pocket expenses so treasury totals never distort personal IOUs.</p>
+          <div class="guest-mini-widget">
+            <div class="guest-mini-row"><span>Pooled Treasury</span><b>₹60,000</b></div>
+            <div class="guest-mini-bar"><span style="width:62%;"></span></div>
+            <small class="tiny muted">62.5% of ₹96,000 target · Custody Audited</small>
+          </div>
         </article>
-        <article class="panel" style="margin-bottom:0;">
-          <span class="eyebrow-accent">02 · ITEMIZED OCR + GRAPH</span>
-          <h3>Bill Photo &amp; Debt Minimization</h3>
-          <p class="muted">Compresses receipt photos to JPEG (720px) on the client, splits individual dishes &amp; GST proportionally, and computes minimum transfers across crew members.</p>
-        </article>
-        <article class="panel" style="margin-bottom:0;">
+
+        <article class="guest-bento-card">
           <span class="eyebrow-accent">03 · IMMUTABLE REVERSALS</span>
           <h3>Compensating Reversals &amp; Audit</h3>
-          <p class="muted">Contributions, disbursements, expenses, and settlements reverse cleanly via append-only compensation records and role-guarded audit trails.</p>
+          <p class="muted">Contributions, disbursements, expenses, and settlements undo cleanly through append-only compensating rows and timestamped role-guarded trails.</p>
+          <div class="guest-mini-widget">
+            <div class="guest-mini-row"><span>tx_042 · Advance</span><b>-₹4,000</b></div>
+            <div class="guest-mini-row"><span>tx_043 · Reversal</span><b>+₹4,000</b></div>
+            <small class="tiny muted">Zero destructive history rewrites</small>
+          </div>
         </article>
-        <article class="panel" style="margin-bottom:0;">
-          <span class="eyebrow-accent">04 · CLOUD CONCURRENCY</span>
-          <h3>Lock-Safe Workers &amp; Storage Pruning</h3>
-          <p class="muted">Coordinates background cron tasks with PostgreSQL advisory locks (pg_advisory_xact_lock) and prunes expired keep-alive slots automatically.</p>
+
+        <article class="guest-bento-card guest-bento-span2">
+          <div class="guest-bento-wide-copy" style="padding:0;">
+            <span class="eyebrow-accent">04 · CLOUD CONCURRENCY &amp; STORAGE EFFICIENCY</span>
+            <h3>Lock-Safe Multi-Worker Persistence</h3>
+            <p class="muted">Coordinates background SMS &amp; keep-alive workers via PostgreSQL advisory locks (<code>pg_advisory_xact_lock</code>) while pruning expired worker slots automatically.</p>
+          </div>
+          <div class="guest-mini-widget" style="min-width:240px;">
+            <div class="guest-mini-row"><span>pg_advisory_xact_lock</span><b>Active</b></div>
+            <div class="guest-mini-row"><span>Keep-Alive Pruning</span><b>48h TTL</b></div>
+            <div class="guest-mini-row"><span>Static Media Footprint</span><b>191 KB</b></div>
+          </div>
         </article>
       </section>
 
-      <section id="guest-calc-section" class="panel" style="margin-top:18px;">
+      <section id="guest-calc-section" class="panel" style="margin-top:20px;">
         <div class="panel-header">
           <div>
             <span class="eyebrow-accent">LIVE PUBLIC SANDBOX · STATELESS BACKEND</span>
@@ -144,7 +226,7 @@
         <div id="guest-ai-output" class="ai-plan-output hidden"></div>
       </section>
 
-      <section class="panel">
+      <section id="guest-arch-section" class="panel">
         <div class="panel-header">
           <div>
             <span class="eyebrow-accent">SYSTEM ARCHITECTURE</span>
@@ -169,6 +251,16 @@
             <b>Postgres + TextBee</b>
             <small class="muted">Supabase Session Pooler + Gemini Vision + SIM SMS automation</small>
           </div>
+        </div>
+      </section>
+
+      <section class="guest-cta-footer">
+        <span class="eyebrow-accent">INTERACTIVE WALKTHROUGH</span>
+        <h2>Ready to test live settlements &amp; admin approvals?</h2>
+        <p class="muted">Step inside the interactive sandbox as Demo Admin or Crew Member with full sample trip data.</p>
+        <div class="guest-hero-actions" style="justify-content:center;">
+          <button type="button" class="primary-btn guest-pill-btn" data-launch-demo>▶ Launch Interactive Demo →</button>
+          <button type="button" class="secondary-btn guest-pill-btn" onclick="document.getElementById('guest-login-btn')?.click()">Crew Sign In</button>
         </div>
       </section>
     </main>
@@ -258,7 +350,7 @@
 
       <!-- TAB 1: OVERVIEW -->
       <section id="view-overview" class="view active-view">
-        <div class="header-card">
+        <div class="header-card header-card--visual">
           <div>
             <span class="eyebrow-accent">ACTIVE TRIP</span>
             <h1 id="overview-trip-title">Manali & Spiti Expedition</h1>
@@ -289,8 +381,32 @@
           <article class="stat-card">
             <span class="stat-label">Crew Members</span>
             <strong id="stat-members">4 / 4</strong>
-            <small>Prajwal, Parichay, Srujan, Nitish</small>
+            <small id="stat-members-names">EDITH Crew</small>
           </article>
+        </div>
+
+        <div id="demo-visual-gallery" class="demo-gallery hidden" aria-label="Interactive showcase highlights">
+          <button type="button" class="demo-gallery-card" data-go="trip">
+            <img src="/img/hero-himalayas.jpg" alt="Manali and Spiti Valley high-altitude route">
+            <div class="demo-gallery-overlay">
+              <span class="eyebrow-accent">ROUTE PREVIEW</span>
+              <strong>Explore Manali &amp; Spiti Stops →</strong>
+            </div>
+          </button>
+          <button type="button" class="demo-gallery-card" data-go="fund">
+            <img src="/img/showcase-studio.jpg" alt="EDITH Obsidian fund and custody control preview">
+            <div class="demo-gallery-overlay">
+              <span class="eyebrow-accent">DUAL LEDGER</span>
+              <strong>Inspect Pooled Fund &amp; Custody →</strong>
+            </div>
+          </button>
+          <button type="button" id="demo-card-bill" class="demo-gallery-card">
+            <img src="/img/sample-receipt.jpg" alt="Cafe Hikkim itemized monochrome bill sample">
+            <div class="demo-gallery-overlay">
+              <span class="eyebrow-accent">RECEIPT OCR</span>
+              <strong>View Cafe Hikkim Bill Split →</strong>
+            </div>
+          </button>
         </div>
 
         <div class="layout-grid">
@@ -534,6 +650,17 @@
             </div>
           </div>
         </article>
+
+        <div class="trip-hero-strip">
+          <img src="/img/hero-himalayas.jpg" alt="High-altitude expedition pass route banner">
+          <div class="trip-hero-strip-caption">
+            <div>
+              <span class="eyebrow-accent">EXPEDITION VISUALS</span>
+              <strong style="display:block;font-size:14px;color:#fff;">High-Altitude Circuit &amp; Overnight Stays</strong>
+            </div>
+            <span class="badge-tag">Monochrome Route Log</span>
+          </div>
+        </div>
 
         <div id="trip-stops" class="stops-timeline">
           <div class="empty-state">No destinations added yet.</div>
@@ -1021,7 +1148,7 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/js/demo.js?v=2.5"></script>
-  <script src="/js/app.js?v=2.5"></script>
+  <script src="/js/demo.js?v=2.6"></script>
+  <script src="/js/app.js?v=2.6"></script>
 </body>
 </html>

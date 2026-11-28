@@ -1215,7 +1215,23 @@ async def run_all_feature_tests():
             with local_opener.open(f"{base_url}{ui_route}", timeout=5) as root_resp:
                 root_cc = root_resp.headers.get("Cache-Control", "")
                 html_body = root_resp.read().decode("utf-8", "ignore")
-                runner.check(root_resp.status == 200 and "no-store" in root_cc.lower() and "guest-screen" in html_body, f"Route {ui_route} served cleanly with Cache-Control: no-store", root_cc)
+                runner.check(
+                    root_resp.status == 200
+                    and "no-store" in root_cc.lower()
+                    and "guest-screen" in html_body
+                    and "/img/hero-himalayas.jpg" in html_body
+                    and "/img/showcase-studio.jpg" in html_body
+                    and "/img/sample-receipt.jpg" in html_body,
+                    f"Route {ui_route} served cleanly with Cache-Control: no-store & monochrome visuals",
+                    root_cc,
+                )
+
+        # Verify monochrome visual static assets (/img/*) serve cleanly without Cloudflare/auth walls
+        for img_path in ("/img/hero-himalayas.jpg", "/img/showcase-studio.jpg", "/img/sample-receipt.jpg"):
+            with local_opener.open(f"{base_url}{img_path}", timeout=5) as img_resp:
+                img_bytes = img_resp.read()
+                img_ct = img_resp.headers.get("Content-Type", "")
+                runner.check(img_resp.status == 200 and len(img_bytes) > 5000 and "image/" in img_ct.lower(), f"Static visual {img_path} served cleanly ({len(img_bytes)} bytes)", img_ct)
 
         _, _, sc_resp = http_req("/api/v1/demo/showcase", "GET")
         sc_dump = json.dumps(sc_resp)

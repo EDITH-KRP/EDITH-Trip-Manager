@@ -100,6 +100,7 @@ function applyRoleUiControls() {
   $("audit-btn")?.classList.toggle("hidden", !isAdmin);
   $("edit-trip-btn")?.classList.toggle("hidden", !isAdmin);
   $("demo-mode-banner")?.classList.toggle("hidden", !state.isDemo);
+  $("demo-visual-gallery")?.classList.toggle("hidden", !state.isDemo);
   if (state.isDemo && $("demo-role-label")) {
     $("demo-role-label").textContent = `Viewing as ${state.user.name} (${state.user.role === "admin" ? "Demo Admin" : "Demo Member"}) · Edits stay in browser memory & never affect live data.`;
   }
@@ -401,6 +402,9 @@ function renderOverview() {
   $("stat-balance").textContent = money(balance);
   $("stat-target-meta").textContent = `Target: ${money(target)} (₹2,000/mo × 4 members)`;
   $("stat-members").textContent = `${state.members.length} / 4`;
+  if ($("stat-members-names")) {
+    $("stat-members-names").textContent = state.members.map(m => m.name).join(", ") || "No crew members";
+  }
 
   const pct = target > 0 ? Math.min(100, Math.max(0, (collected / target) * 100)) : 0;
   const remaining = Math.max(0, target - collected);
@@ -752,6 +756,7 @@ function renderExpenses(balData = state._lastBalancesData || {}) {
             <b style="${isReversed ? 'text-decoration:line-through;' : ''}">${escapeHtml(e.title)}</b>
             <small>Paid by ${escapeHtml(payerName)} · ${e.expense_date ? e.expense_date.slice(0, 10) : ''} · ${escapeHtml(e.category || 'Expense')}${e.split_type === 'itemized' ? ' · Itemized' : ''}${isReversed ? ' · Reversed' : ''}</small>
           </div>
+          ${e.receipt_image ? `<button type="button" class="expense-receipt-thumb-btn" onclick="viewExpenseReceipt('${e.id}')" title="View bill photo"><img src="${e.receipt_image}" alt="Receipt" class="expense-receipt-thumb"></button>` : ''}
           <div class="expense-amount-side">
             <strong>${money(e.amount)}</strong>
             <div style="display:flex;gap:4px;justify-content:flex-end;margin-top:4px;">
@@ -1933,6 +1938,11 @@ $("guest-login-btn")?.addEventListener("click", () => exitDemoSession("/"));
 $("guest-launch-demo-btn")?.addEventListener("click", () => startDemoSession(true));
 $("guest-hero-demo-btn")?.addEventListener("click", () => startDemoSession(true));
 $("guest-hero-calc-btn")?.addEventListener("click", () => $("guest-calc-section")?.scrollIntoView({ behavior: "smooth" }));
+document.querySelectorAll("[data-launch-demo]").forEach(btn => btn.addEventListener("click", () => startDemoSession(true)));
+document.querySelectorAll("[data-guest-scroll]").forEach(btn => btn.addEventListener("click", () => $(btn.dataset.guestScroll)?.scrollIntoView({ behavior: "smooth" })));
+$("demo-card-bill")?.addEventListener("click", () => {
+  if (typeof window.viewExpenseReceipt === "function") window.viewExpenseReceipt("demo_exp_1");
+});
 $("guest-ai-form")?.addEventListener("submit", runGuestCalculator);
 
 $("demo-switch-role-btn")?.addEventListener("click", async () => {

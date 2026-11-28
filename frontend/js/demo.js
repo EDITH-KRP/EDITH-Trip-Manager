@@ -3,24 +3,7 @@
    Zero database writes, zero real crew PII exposure, zero SMS/AI quota spend.
    ============================================================================= */
 (function () {
-  const SAMPLE_BILL_SVG =
-    "data:image/svg+xml;utf8," +
-    encodeURIComponent(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="380" height="290" viewBox="0 0 380 290">
-        <rect width="380" height="290" rx="10" fill="#0d0d0d" stroke="#2e2e2e"/>
-        <text x="190" y="34" fill="#ffffff" font-family="monospace" font-size="14" font-weight="bold" text-anchor="middle">CAFE HIKKIM · SPITI</text>
-        <text x="190" y="52" fill="#737373" font-family="monospace" font-size="10" text-anchor="middle">DEMO SAMPLE RECEIPT · INV #402</text>
-        <line x1="24" y1="68" x2="356" y2="68" stroke="#262626" stroke-dasharray="4 4"/>
-        <text x="26" y="92" fill="#e5e5e5" font-family="monospace" font-size="12">Woodfired Pizza x2        920</text>
-        <text x="26" y="118" fill="#e5e5e5" font-family="monospace" font-size="12">Tibetan Thukpa Bowl       380</text>
-        <text x="26" y="144" fill="#e5e5e5" font-family="monospace" font-size="12">Sea Buckthorn Smoothie    440</text>
-        <text x="26" y="170" fill="#e5e5e5" font-family="monospace" font-size="12">Butter Garlic Naan &amp; Curry 620</text>
-        <line x1="24" y1="188" x2="356" y2="188" stroke="#262626"/>
-        <text x="26" y="212" fill="#a3a3a3" font-family="monospace" font-size="12">CGST + SGST (5%)          120</text>
-        <text x="26" y="244" fill="#ffffff" font-family="monospace" font-size="15" font-weight="bold">GRAND TOTAL            Rs 2480</text>
-        <text x="190" y="272" fill="#737373" font-family="monospace" font-size="10" text-anchor="middle">SANDBOX DEMO RECEIPT</text>
-      </svg>`
-    );
+  const SAMPLE_RECEIPT_IMG = "/img/sample-receipt.jpg";
 
   const MONTH_LABELS = [
     "Nov-2026", "Dec-2026", "Jan-2027", "Feb-2027",
@@ -134,7 +117,7 @@
           { name: "Sea Buckthorn Smoothie", amount: 440, shared_by: ["demo_u1", "demo_u3"] },
           { name: "Butter Garlic Naan & Curry", amount: 620, shared_by: ["demo_u1", "demo_u2", "demo_u3"] },
         ],
-        receipt_image: SAMPLE_BILL_SVG,
+        receipt_image: SAMPLE_RECEIPT_IMG,
         splits: [
           { user_id: "demo_u1", share_amount: 691 },
           { user_id: "demo_u2", share_amount: 660 },
