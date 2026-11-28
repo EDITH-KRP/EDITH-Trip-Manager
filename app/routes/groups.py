@@ -226,6 +226,9 @@ async def update_trip_details(
     group = await db.groups.find_one({"group_code": group_code.upper(), "is_active": True})
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
+    admin_membership = await db.memberships.find_one({"group_id": str(group["_id"]), "user_id": str(admin["_id"])})
+    if not admin_membership:
+        raise HTTPException(status_code=403, detail="You are not a member of this group")
 
     update = {
         "name": payload.name,
@@ -305,6 +308,9 @@ async def update_trip_plan(
     group = await db.groups.find_one({"group_code": group_code.upper(), "is_active": True})
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
+    admin_membership = await db.memberships.find_one({"group_id": str(group["_id"]), "user_id": str(admin["_id"])})
+    if not admin_membership:
+        raise HTTPException(status_code=403, detail="You are not a member of this group")
 
     stops = []
     for stop in payload.stops:

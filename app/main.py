@@ -1,8 +1,13 @@
 from pathlib import Path
 from contextlib import asynccontextmanager
+from collections import defaultdict, deque
 from datetime import datetime, date, timezone
+from urllib.parse import urlparse
 import asyncio
 import os
+import posixpath
+import re
+import time
 import urllib.request
 from fastapi import FastAPI, Request, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -57,6 +62,7 @@ async def lifespan(app: FastAPI):
                 "is_active": True,
                 "created_at": now,
                 "must_change_password": False,
+                "token_version": 0,
             })
             user = await db.users.find_one({"_id": res.inserted_id})
         user_map[member["name"]] = user
@@ -147,11 +153,13 @@ async def keep_alive_worker():
             if app_url and await db.try_claim_slot(slot):
                 await db.prune_ephemeral_records()
                 target_url = f"{app_url.rstrip('/')}/health"
-                def _ping():
-                    req = urllib.request.Request(target_url, headers={"User-Agent": "EDITH-KeepAlive/2.0"})
-                    with urllib.request.urlopen(req, timeout=10):
-                        pass
-                await asyncio.to_thread(_ping)
+                parsed = urlparse(target_url)
+                if parsed.scheme in ("http", "https") and parsed.netloc:
+                    def _ping():
+                        req = urllib.request.Request(target_url, headers={"User-Agent": "EDITH-KeepAlive/2.0"})
+                        with urllib.request.urlopen(req, timeout=10):  # nosec B310
+                            pass
+                    await asyncio.to_thread(_ping)
             elif not app_url and await db.try_claim_slot(slot):
                 await db.prune_ephemeral_records()
         except asyncio.CancelledError:
@@ -232,24 +240,29 @@ app = FastAPI(
     version="2.0.0",
     description="Private group trip savings, multi-destination itinerary, and expense ledger.",
     lifespan=lifespan,
+    docs_url=None if settings.environment == "production" else "/docs",
+    redoc_url=None if settings.environment == "production" else "/redoc",
+    openapi_url=None if settings.environment == "production" else "/openapi.json",
 )
 
-# Disable aggressive HTTP caching on API responses and HTML/JS so refreshes always show live database values
-@app.middleware("http")
-async def no_cache_middleware(request: Request, call_next):
-    response = await call_next(request)
-    if request.url.path.startswith(("/api", "/js", "/css")) or request.url.path in ("/", "/guest", "/demo"):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"] = "no-cache"
-    return response
+_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,253}$")
+_LOGIN_FAIL_WINDOW: dict[str, deque[float]] = defaultdict(deque)
+_DEMO_RATE_WINDOW: dict[str, deque[float]] = defaultdict(deque)
+_MAX_REQUEST_BYTES = 2 * 1024 * 1024  # 2 MB cap (prevents multipart/JSON DoS)
 
 
-# Cloudflare Zero Trust / Access Middleware
+def _prune_window(bucket: deque[float], now_ts: float, window_sec: float) -> None:
+    cutoff = now_ts - window_sec
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+
+
+# Cloudflare Zero Trust / Access Middleware (inner to security firewall)
 @app.middleware("http")
 async def cloudflare_access_middleware(request: Request, call_next):
     if settings.cloudflare_access_enabled:
-        path = request.url.path
-        # Exclude public probes and health checks
+        path = posixpath.normpath(request.scope.get("path", "/"))
+        # Exclude public probes, portfolio static assets, and health checks
         if not path.startswith(("/health", "/docs", "/openapi.json", "/redoc", "/css", "/js", "/img")):
             cf_email = request.headers.get("Cf-Access-Authenticated-User-Email")
             if not cf_email:
@@ -260,13 +273,126 @@ async def cloudflare_access_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def security_firewall_and_headers_middleware(request: Request, call_next):
+    # 1. Mitigate CVE-2026-48710 (BadHost header confusion) & CVE-2026-48818 (UNC/traversal StaticFiles paths)
+    host_hdr = (request.headers.get("host") or "").strip()
+    if host_hdr and not _SAFE_HOST_RE.match(host_hdr):
+        return JSONResponse(status_code=400, content={"detail": "Invalid Host header"})
+
+    raw_path_bytes = request.scope.get("raw_path") or request.scope.get("path", "/").encode("utf-8", "ignore")
+    raw_path_str = raw_path_bytes.decode("latin-1", "ignore")
+    norm_path = request.scope.get("path", "/")
+    if (
+        "\\" in raw_path_str
+        or "%5c" in raw_path_str.lower()
+        or "%00" in raw_path_str.lower()
+        or "\x00" in norm_path
+        or "/../" in f"{norm_path}/"
+        or ".." in norm_path.split("/")
+        or raw_path_str.startswith("//")
+    ):
+        return JSONResponse(status_code=400, content={"detail": "Invalid request path"})
+
+    # 2. Enforce upper payload size bound
+    cl_hdr = request.headers.get("content-length")
+    if cl_hdr:
+        try:
+            if int(cl_hdr) > _MAX_REQUEST_BYTES:
+                return JSONResponse(status_code=413, content={"detail": "Payload exceeds maximum allowed size"})
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": "Malformed Content-Length header"})
+
+    # 3. Rate limiting on authentication brute force & public demo calculator
+    client_ip = request.client.host if request.client else "unknown"
+    canonical_path = posixpath.normpath(norm_path)
+    now_ts = time.monotonic()
+
+    if len(_LOGIN_FAIL_WINDOW) > 2000:
+        _LOGIN_FAIL_WINDOW.clear()
+    if len(_DEMO_RATE_WINDOW) > 2000:
+        _DEMO_RATE_WINDOW.clear()
+
+    is_login = canonical_path == f"{settings.api_prefix}/auth/login" and request.method == "POST"
+    if is_login:
+        fail_bucket = _LOGIN_FAIL_WINDOW[client_ip]
+        _prune_window(fail_bucket, now_ts, 900.0)
+        if len(fail_bucket) >= 12:
+            return JSONResponse(
+                status_code=429,
+                headers={"Retry-After": "900"},
+                content={"detail": "Too many failed login attempts. Please wait 15 minutes and try again."},
+            )
+
+    if canonical_path == f"{settings.api_prefix}/demo/plan-trip" and request.method == "POST":
+        demo_bucket = _DEMO_RATE_WINDOW[client_ip]
+        _prune_window(demo_bucket, now_ts, 60.0)
+        if len(demo_bucket) >= 45:
+            return JSONResponse(
+                status_code=429,
+                headers={"Retry-After": "60"},
+                content={"detail": "Demo rate limit exceeded. Please pause briefly and try again."},
+            )
+        demo_bucket.append(now_ts)
+
+    response = await call_next(request)
+
+    if is_login:
+        if response.status_code == 401:
+            _LOGIN_FAIL_WINDOW[client_ip].append(now_ts)
+        elif response.status_code == 200:
+            _LOGIN_FAIL_WINDOW.pop(client_ip, None)
+
+    # 4. Cache-bust dynamic routes & attach OWASP HTTP security headers
+    if canonical_path.startswith(("/api", "/js", "/css")) or canonical_path in ("/", "/guest", "/demo"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=(self), payment=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    if settings.environment == "production" or request.headers.get("x-forwarded-proto") == "https":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    if canonical_path not in ("/docs", "/redoc"):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; "
+            "font-src 'self'; "
+            "connect-src 'self' http://127.0.0.1:8000 http://localhost:8000 http://127.0.0.1:5500; "
+            "object-src 'none'; "
+            "base-uri 'self'; "
+            "form-action 'self'; "
+            "frame-ancestors 'none'"
+        )
+    return response
+
+
+_ALLOWED_ORIGINS = [
+    origin.rstrip("/")
+    for origin in {
+        settings.frontend_origin,
+        settings.app_url,
+        settings.render_external_url,
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "http://127.0.0.1:5500",
+        "http://localhost:5500",
+    }
+    if origin
+]
+
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_ALLOWED_ORIGINS,
+    allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type", "Cache-Control", "X-Webhook-Secret"],
 )
 
 app.include_router(auth.router, prefix=settings.api_prefix)

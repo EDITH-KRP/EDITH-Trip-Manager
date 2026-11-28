@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from app.database import get_database, ObjectId, DuplicateKeyError
 from app.dependencies import require_admin
 from app.schemas import MemberCreate, MemberResponse, PhoneUpdateRequest
@@ -78,9 +78,12 @@ async def admin_update_member_phone(user_id: str, payload: PhoneUpdateRequest, a
     if len(clean) != 10:
         raise HTTPException(status_code=422, detail="Phone number must contain a valid 10-digit mobile number")
     formatted = f"+91{clean}"
-    db = get_database()
     query_id = ObjectId(user_id) if ObjectId.is_valid(user_id) else user_id
-    await db.users.update_one({"_id": query_id}, {"$set": {"phone": formatted}})
+    db = get_database()
+    target_user = await db.users.find_one({"_id": str(query_id)})
+    if not target_user:
+        raise HTTPException(status_code=404, detail="Member account not found")
+    await db.users.update_one({"_id": str(query_id)}, {"$set": {"phone": formatted}})
     return {"message": "Member phone number updated", "phone": formatted}
 
 
@@ -88,7 +91,7 @@ async def admin_update_member_phone(user_id: str, payload: PhoneUpdateRequest, a
 async def admin_list_audit_logs(
     resource_type: str | None = None,
     action: str | None = None,
-    limit: int = 50,
+    limit: int = Query(default=50, ge=1, le=200),
     admin=Depends(require_admin),
 ):
     if admin.get("role") != "admin":

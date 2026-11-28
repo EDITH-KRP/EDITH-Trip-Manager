@@ -48,10 +48,13 @@ class Settings(BaseSettings):
     sms_sender_id: str = "EDTTRP"
     sms_entity_id: str = ""
 
-    # Cloudflare Zero Trust / Access Protection
+    # Cloudflare Zero Trust / Access (Optional in dev, enable in cloud prod)
     cloudflare_access_enabled: bool = False
     cloudflare_access_aud: str = ""
     cloudflare_access_team: str = ""
+
+    # Delivery webhook authentication secret (optional, fail-closed when unset)
+    webhook_secret: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

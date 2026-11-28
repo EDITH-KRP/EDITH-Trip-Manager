@@ -2200,3 +2200,146 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+/* =============================================================================
+   ANTI-FLASH BOOT ROUTING & APPLE KEYNOTE MOTION CHOREOGRAPHY
+   ============================================================================= */
+
+:root {
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-boot-route="guest"] #login-screen,
+html[data-boot-route="demo"] #login-screen,
+html[data-boot-has-session="1"] #login-screen {
+  display: none !important;
+}
+
+html[data-boot-route="guest"] #guest-screen.hidden {
+  display: block !important;
+}
+
+/* Staggered Apple Hero Entrance */
+@keyframes appleHeroRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 26px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes appleViewFade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes appleBarFill {
+  from {
+    transform: scaleX(0);
+    transform-origin: left center;
+  }
+  to {
+    transform: scaleX(1);
+    transform-origin: left center;
+  }
+}
+
+.guest-hero-bg {
+  transform: translate3d(0, var(--hero-parallax-y, 0px), 0) scale(1.06);
+  transition: transform 0.12s linear;
+  will-change: transform;
+}
+
+.hero-anim {
+  opacity: 0;
+  animation: appleHeroRise 0.85s var(--ease-apple) forwards;
+}
+.hero-anim-1 { animation-delay: 0.04s; }
+.hero-anim-2 { animation-delay: 0.12s; }
+.hero-anim-3 { animation-delay: 0.20s; }
+.hero-anim-4 { animation-delay: 0.28s; }
+.hero-anim-5 { animation-delay: 0.36s; }
+
+/* IntersectionObserver Scroll Reveal */
+.reveal-up {
+  opacity: 0;
+  transform: translate3d(0, 30px, 0) scale(0.985);
+  transition:
+    opacity 0.78s var(--ease-apple),
+    transform 0.78s var(--ease-apple),
+    border-color 0.22s ease;
+  will-change: opacity, transform;
+}
+
+.reveal-up[data-delay="1"] { transition-delay: 0.06s; }
+.reveal-up[data-delay="2"] { transition-delay: 0.12s; }
+.reveal-up[data-delay="3"] { transition-delay: 0.18s; }
+.reveal-up[data-delay="4"] { transition-delay: 0.24s; }
+
+.reveal-up.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+.reveal-up.is-visible .guest-mini-bar span {
+  animation: appleBarFill 1.15s var(--ease-apple) 0.2s both;
+}
+
+.guest-spotlight-media img,
+.guest-bento-photo {
+  transition: transform 0.9s var(--ease-apple);
+}
+
+.guest-spotlight:hover .guest-spotlight-media img,
+.guest-bento-wide:hover .guest-bento-photo {
+  transform: scale(1.03);
+}
+
+.view.active-view {
+  animation: appleViewFade 0.42s var(--ease-apple) both;
+}
+
+.demo-gallery-card,
+.stat-card,
+.panel,
+.contrib-card,
+.stop-card,
+.guest-pill-btn {
+  transition:
+    transform 0.35s var(--ease-apple),
+    border-color 0.22s ease,
+    background-color 0.22s ease,
+    box-shadow 0.35s var(--ease-apple);
+}
+
+.guest-pill-btn:hover {
+  transform: translateY(-1px) scale(1.015);
+}
+
+.guest-pill-btn:active {
+  transform: translateY(0) scale(0.985);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-anim,
+  .reveal-up,
+  .view.active-view,
+  .reveal-up.is-visible .guest-mini-bar span {
+    animation: none !important;
+    transition: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+  .guest-hero-bg {
+    transform: none !important;
+  }
+}

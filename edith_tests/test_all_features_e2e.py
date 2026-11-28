@@ -1210,28 +1210,53 @@ async def run_all_feature_tests():
 
     proc1 = start_uvicorn()
     try:
-        # 0. Verify HTML routes (/, /guest, /demo) include no-store headers and portfolio isolation
+        # 0. Verify HTML routes (/, /guest, /demo), static assets, security headers, and CVE protections
         for ui_route in ("/", "/guest", "/demo"):
             with local_opener.open(f"{base_url}{ui_route}", timeout=5) as root_resp:
                 root_cc = root_resp.headers.get("Cache-Control", "")
+                csp_hdr = root_resp.headers.get("Content-Security-Policy", "")
+                xfo_hdr = root_resp.headers.get("X-Frame-Options", "")
+                xcto_hdr = root_resp.headers.get("X-Content-Type-Options", "")
                 html_body = root_resp.read().decode("utf-8", "ignore")
                 runner.check(
                     root_resp.status == 200
                     and "no-store" in root_cc.lower()
                     and "guest-screen" in html_body
-                    and "/img/hero-himalayas.jpg" in html_body
-                    and "/img/showcase-studio.jpg" in html_body
-                    and "/img/sample-receipt.jpg" in html_body,
-                    f"Route {ui_route} served cleanly with Cache-Control: no-store & monochrome visuals",
-                    root_cc,
+                    and "boot.js" in html_body
+                    and "reveal-up" in html_body
+                    and "onclick=" not in html_body
+                    and "script-src 'self'" in csp_hdr
+                    and "'unsafe-inline'" not in csp_hdr.split("script-src")[1].split(";")[0]
+                    and xfo_hdr.upper() == "DENY"
+                    and xcto_hdr.lower() == "nosniff",
+                    f"Route {ui_route} served with strict CSP (no unsafe-inline scripts), OWASP headers & Apple motion UI",
+                    f"CSP={csp_hdr}",
                 )
 
-        # Verify monochrome visual static assets (/img/*) serve cleanly without Cloudflare/auth walls
+        # Verify boot script + monochrome visual static assets serve cleanly
+        with local_opener.open(f"{base_url}/js/boot.js", timeout=5) as boot_resp:
+            boot_js = boot_resp.read().decode("utf-8", "ignore")
+            runner.check(boot_resp.status == 200 and "data-boot-route" in boot_js, "Synchronous anti-flash /js/boot.js served cleanly")
+
         for img_path in ("/img/hero-himalayas.jpg", "/img/showcase-studio.jpg", "/img/sample-receipt.jpg"):
             with local_opener.open(f"{base_url}{img_path}", timeout=5) as img_resp:
                 img_bytes = img_resp.read()
                 img_ct = img_resp.headers.get("Content-Type", "")
                 runner.check(img_resp.status == 200 and len(img_bytes) > 5000 and "image/" in img_ct.lower(), f"Static visual {img_path} served cleanly ({len(img_bytes)} bytes)", img_ct)
+
+        # Security Pen-Test Checks: Path traversal / UNC StaticFiles block & Host header firewall
+        for bad_path in ("/img/..%5c..%5c.env", "/../../etc/passwd"):
+            try:
+                local_opener.open(f"{base_url}{bad_path}", timeout=5)
+                runner.check(False, f"Traversal path {bad_path} must be rejected")
+            except urllib.error.HTTPError as e:
+                runner.check(e.code in (400, 404), f"Blocked path traversal probe {bad_path} (HTTP {e.code})")
+
+        try:
+            http_req("/api/v1/notifications/webhook", "POST", body={"message_id": "fake", "status": "delivered"})
+            runner.check(False, "Unauthenticated notification webhook must be rejected")
+        except urllib.error.HTTPError as e:
+            runner.check(e.code == 403, "Unauthenticated /notifications/webhook rejected with 403 Forbidden")
 
         _, _, sc_resp = http_req("/api/v1/demo/showcase", "GET")
         sc_dump = json.dumps(sc_resp)
@@ -1315,6 +1340,33 @@ async def run_all_feature_tests():
         _, _, aud_resp = http_req("/api/v1/admin/audit-logs?limit=10", "GET", token=tok)
         runner.check("audit_logs" in aud_resp and aud_resp["count"] >= 1, "GET /admin/audit-logs returns audit_logs array")
 
+        # 6c. Security checks: XSS/SVG receipt blocked, audit limit bounded & Host confusion blocked
+        try:
+            http_req(
+                "/api/v1/groups/EDITH-TRIP-01/expenses",
+                "POST",
+                token=tok,
+                body={
+                    "title": "SVG XSS Probe",
+                    "category": "Other",
+                    "amount": 100,
+                    "paid_by_user_id": prajwal_id,
+                    "split_type": "equal",
+                    "participant_user_ids": [prajwal_id],
+                    "receipt_image": "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+",
+                    "expense_date": date.today().isoformat(),
+                },
+            )
+            runner.check(False, "SVG receipt_image XSS payload must be rejected")
+        except urllib.error.HTTPError as e:
+            runner.check(e.code == 422, "Stored XSS/SVG receipt_image rejected with 422 Unprocessable Entity")
+
+        try:
+            http_req("/api/v1/admin/audit-logs?limit=99999", "GET", token=tok)
+            runner.check(False, "Unbounded limit query must be rejected")
+        except urllib.error.HTTPError as e:
+            runner.check(e.code == 422, "Unbounded /audit-logs?limit=99999 rejected with 422")
+
         # 6b. Check Admin /notifications/status and /notifications/test (+ Member 403 RBAC)
         st_ns, _, ns_resp = http_req("/api/v1/notifications/status", "GET", token=tok)
         runner.check(st_ns == 200 and "provider" in ns_resp and "recent_logs" in ns_resp, "GET /notifications/status returns gateway status and recent logs")
@@ -1361,6 +1413,28 @@ async def run_all_feature_tests():
             runner.check(False, "Invalid JWT must fail with 401")
         except urllib.error.HTTPError as e:
             runner.check(e.code == 401, "Invalid JWT returns 401 Unauthorized (triggers UI re-login instead of showing 0)")
+
+        # Verify password change invalidates old JWTs via token_version rotation (and revert back cleanly)
+        _, _, cp_res = http_req(
+            "/api/v1/auth/change-password",
+            "POST",
+            token=tok,
+            body={"current_password": os.getenv("ADMIN_PASSWORD", "Prajwal784"), "new_password": "PrajwalTmpSec9"},
+        )
+        rotated_tok = cp_res.get("access_token")
+        runner.check(bool(rotated_tok) and rotated_tok != tok, "POST /auth/change-password returns fresh rotated JWT")
+        try:
+            http_req("/api/v1/groups/mine", "GET", token=tok)
+            runner.check(False, "Pre-rotation JWT must be revoked after password change")
+        except urllib.error.HTTPError as e:
+            runner.check(e.code == 401, "Old JWT revoked immediately with 401 after password change (token_version check)")
+        _, _, cp_rev = http_req(
+            "/api/v1/auth/change-password",
+            "POST",
+            token=rotated_tok,
+            body={"current_password": "PrajwalTmpSec9", "new_password": os.getenv("ADMIN_PASSWORD", "Prajwal784")},
+        )
+        runner.check("successfully" in cp_rev.get("message", "").lower(), "Restored admin password cleanly with rotated session token")
     finally:
         proc2.terminate()
         proc2.wait(timeout=5)

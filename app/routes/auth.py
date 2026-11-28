@@ -31,7 +31,11 @@ async def login(payload: LoginRequest):
     if not user.get("is_active", False):
         raise HTTPException(status_code=403, detail="Account is disabled")
 
-    token = create_access_token(str(user["_id"]), user["role"])
+    token = create_access_token(
+        str(user["_id"]),
+        user["role"],
+        token_version=int(user.get("token_version") or 0),
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -56,15 +60,22 @@ async def change_password(payload: PasswordChange, user=Depends(get_current_user
             detail="New password must be different from the current password",
         )
 
+    next_tv = int(user.get("token_version") or 0) + 1
     db = get_database()
     await db.users.update_one(
         {"_id": user["_id"]},
         {"$set": {
             "password_hash": hash_password(payload.new_password),
             "must_change_password": False,
+            "token_version": next_tv,
         }},
     )
-    return {"message": "Password updated successfully"}
+    fresh_token = create_access_token(str(user["_id"]), user["role"], token_version=next_tv)
+    return {
+        "message": "Password updated successfully",
+        "access_token": fresh_token,
+        "token_type": "bearer",
+    }
 
 
 @router.put("/phone")

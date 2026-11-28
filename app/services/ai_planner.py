@@ -396,20 +396,24 @@ def _call_gemini_json(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
     api_key = (settings.gemini_api_key or "").strip().strip('"').strip("'")
     if not api_key:
         return None
-    model = (settings.gemini_model or "gemini-2.5-flash").strip()
+    raw_model = (settings.gemini_model or "gemini-2.5-flash").strip()
+    if not re.match(r"^[A-Za-z0-9._-]{2,80}$", raw_model):
+        raise ValueError("Invalid Gemini model identifier")
     body = {
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4},
     }
     encoded_body = json.dumps(body).encode("utf-8")
 
-    # Supports both Google AI Studio (AQ./AIza keys) and Vertex AI Express Mode fallback
+    # Pass key strictly in header (never in URL query strings) across AI Studio and Vertex Express
     endpoints = [
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
-        f"https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent?key={api_key}",
+        f"https://generativelanguage.googleapis.com/v1beta/models/{raw_model}:generateContent",
+        f"https://aiplatform.googleapis.com/v1/publishers/google/models/{raw_model}:generateContent",
     ]
     last_exc: Exception | None = None
     for url in endpoints:
+        if not url.startswith("https://"):
+            continue
         req = urllib.request.Request(
             url,
             data=encoded_body,
@@ -421,14 +425,15 @@ def _call_gemini_json(parts: list[dict[str, Any]]) -> dict[str, Any] | None:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=18) as resp:
+            with urllib.request.urlopen(req, timeout=18) as resp:  # nosec B310
                 raw = json.loads(resp.read().decode("utf-8"))
             text_out = raw["candidates"][0]["content"]["parts"][0]["text"].strip()
             if text_out.startswith("```"):
                 text_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_out, flags=re.IGNORECASE | re.DOTALL).strip()
             return json.loads(text_out)
         except Exception as exc:
-            last_exc = exc
+            sanitized_msg = str(exc).replace(api_key, "***")
+            last_exc = RuntimeError(sanitized_msg)
             continue
     if last_exc:
         raise last_exc

@@ -461,8 +461,13 @@ async def admin_record_collection(
     now = datetime.now(timezone.utc)
     amt = payload.amount or 2000
 
-    member = await db.users.find_one({"_id": payload.user_id})
-    member_name = member.get("name", "Member") if member else "Member"
+    member = await db.users.find_one({"_id": payload.user_id, "is_active": True})
+    if not member:
+        raise HTTPException(status_code=404, detail="Target member account not found")
+    membership = await db.memberships.find_one({"group_id": str(group["_id"]), "user_id": payload.user_id})
+    if not membership:
+        raise HTTPException(status_code=422, detail="Target user is not a member of this group")
+    member_name = member.get("name", "Member")
 
     # Find existing contribution record for this month
     c = await db.contributions.find_one({

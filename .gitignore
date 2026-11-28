@@ -11,3 +11,4 @@ data/*.db-wal
 data/*.db-shm
 data/*.sqlite
 data/*.json
+data/.jwt_secret

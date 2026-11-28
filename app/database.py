@@ -47,6 +47,26 @@ def _serialize_for_db(val: Any) -> Any:
     return val
 
 
+_ALLOWED_TABLES = frozenset({
+    "users",
+    "groups",
+    "memberships",
+    "contributions",
+    "kitty_transactions",
+    "expenses",
+    "settlements",
+    "notifications",
+    "audit_logs",
+})
+_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+
+
+def _validate_ident(name: str, context: str = "identifier") -> str:
+    if not isinstance(name, str) or not _IDENT_RE.match(name):
+        raise ValueError(f"Invalid SQL {context}: {name!r}")
+    return name
+
+
 def _deserialize_from_db(val: Any, is_json_col: bool = False) -> Any:
     if is_json_col and isinstance(val, str):
         try:
@@ -120,6 +140,8 @@ class Cursor:
 
 class TableCollection:
     def __init__(self, table_name: str, db_manager):
+        if table_name not in _ALLOWED_TABLES:
+            raise ValueError(f"Disallowed table name: {table_name!r}")
         self.table_name = table_name
         self.db = db_manager
 
@@ -154,7 +176,8 @@ class TableCollection:
         idx = 0
 
         for k, v in query.items():
-            col = "id" if k in ("_id", "id") else k
+            raw_col = "id" if k in ("_id", "id") else k
+            col = _validate_ident(raw_col, "column")
             if isinstance(v, dict):
                 for op, op_val in v.items():
                     idx += 1
@@ -231,10 +254,11 @@ class TableCollection:
         order_clauses = []
         if sort_fields:
             for field, direction in sort_fields:
-                col = "id" if field in ("_id", "id") else field
+                raw_col = "id" if field in ("_id", "id") else field
+                col = _validate_ident(raw_col, "sort field")
                 order_clauses.append(f"{col} {'DESC' if direction == -1 else 'ASC'}")
         order_sql = f"ORDER BY {', '.join(order_clauses)}" if order_clauses else ""
-        limit_sql = f"LIMIT {limit_num}" if limit_num else ""
+        limit_sql = f"LIMIT {int(limit_num)}" if limit_num is not None else ""
 
         sql = f"SELECT * FROM {self.table_name} WHERE {where_sql} {order_sql} {limit_sql}".strip()
         def _run():
@@ -276,7 +300,7 @@ class TableCollection:
     def _insert_one_sync(self, document: Dict) -> InsertResult:
         doc = self._prepare_insert_doc(document)
         doc_id = doc["id"]
-        cols = list(doc.keys())
+        cols = [_validate_ident(c, "column") for c in doc.keys()]
         placeholders = [f":{c}" for c in cols]
         sql = f"INSERT INTO {self.table_name} ({', '.join(cols)}) VALUES ({', '.join(placeholders)})"
 
@@ -296,7 +320,7 @@ class TableCollection:
         if not documents:
             return []
         prepared = [self._prepare_insert_doc(d) for d in documents]
-        cols = list(prepared[0].keys())
+        cols = [_validate_ident(c, "column") for c in prepared[0].keys()]
         for item in prepared:
             for c in cols:
                 item.setdefault(c, None)
@@ -321,7 +345,8 @@ class TableCollection:
 
         clean_set = {}
         for k, v in set_vals.items():
-            col = "id" if k in ("_id", "id") else k
+            raw_col = "id" if k in ("_id", "id") else k
+            col = _validate_ident(raw_col, "column")
             if col in JSON_COLUMNS.get(self.table_name, set()) and isinstance(v, (list, dict)):
                 clean_set[col] = json.dumps(v)
             elif isinstance(v, (datetime, date)):
@@ -505,7 +530,8 @@ class DatabaseManager:
                 is_active {bool_type} NOT NULL DEFAULT TRUE,
                 created_at {ts_type} NOT NULL,
                 created_by VARCHAR(64),
-                must_change_password {bool_type} NOT NULL DEFAULT FALSE
+                must_change_password {bool_type} NOT NULL DEFAULT FALSE,
+                token_version INTEGER NOT NULL DEFAULT 0
             )
             """,
             f"""
@@ -686,6 +712,12 @@ class DatabaseManager:
                 conn.execute(text(statement))
 
         # Safe migration for existing SQLite / Postgres tables
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"))
+        except Exception:
+            pass
+
         for col_def in ["actor_id VARCHAR(64)", "actor_role VARCHAR(64)"]:
             try:
                 with self.engine.begin() as conn:

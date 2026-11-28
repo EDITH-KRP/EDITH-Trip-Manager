@@ -64,6 +64,33 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+function safeImageUrl(url) {
+  const s = String(url ?? "").trim();
+  if (/^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s;
+  if (/^\/img\/[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp|gif)$/i.test(s)) return s;
+  return "";
+}
+
+function isJwtExpired(token) {
+  try {
+    const parts = String(token || "").split(".");
+    if (parts.length !== 3) return true;
+    let b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    const payload = JSON.parse(atob(b64));
+    if (!payload || !payload.sub) return true;
+    if (payload.exp && payload.exp * 1000 <= Date.now()) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function clearBootAttrs() {
+  document.documentElement.removeAttribute("data-boot-route");
+  document.documentElement.removeAttribute("data-boot-has-session");
+}
+
 function showView(name) {
   document.querySelectorAll(".view").forEach(x => x.classList.remove("active-view"));
   $(`view-${name}`).classList.add("active-view");
@@ -107,13 +134,16 @@ function applyRoleUiControls() {
 }
 
 function logout() {
+  clearBootAttrs();
   if (state.isDemo) {
     exitDemoSession("/");
     return;
   }
-  sessionStorage.clear();
-  localStorage.removeItem("edith_token");
-  localStorage.removeItem("edith_user");
+  try {
+    sessionStorage.clear();
+    localStorage.removeItem("edith_token");
+    localStorage.removeItem("edith_user");
+  } catch {}
   state.token = null;
   state.user = null;
   $("guest-screen")?.classList.add("hidden");
@@ -125,14 +155,17 @@ function logout() {
 }
 
 function loginSuccess(data) {
+  clearBootAttrs();
   state.isDemo = false;
   if (window.EDITH_DEMO) window.EDITH_DEMO.isActive = false;
   state.token = data.access_token;
   state.user = data.user;
-  localStorage.setItem("edith_token", state.token);
-  localStorage.setItem("edith_user", JSON.stringify(state.user));
-  sessionStorage.setItem("edith_token", state.token);
-  sessionStorage.setItem("edith_user", JSON.stringify(state.user));
+  try {
+    localStorage.removeItem("edith_token");
+    localStorage.removeItem("edith_user");
+    sessionStorage.setItem("edith_token", state.token);
+    sessionStorage.setItem("edith_user", JSON.stringify(state.user));
+  } catch {}
 
   $("guest-screen")?.classList.add("hidden");
   $("login-screen").classList.add("hidden");
@@ -142,6 +175,7 @@ function loginSuccess(data) {
 }
 
 function showGuestPage(pushHistory = true) {
+  clearBootAttrs();
   state.isDemo = false;
   if (window.EDITH_DEMO) window.EDITH_DEMO.isActive = false;
   $("login-screen")?.classList.add("hidden");
@@ -151,9 +185,11 @@ function showGuestPage(pushHistory = true) {
     window.history.pushState({}, "", "/guest");
   }
   loadGuestShowcase();
+  initAppleAnimations();
 }
 
 function showLoginScreen(pushHistory = true) {
+  clearBootAttrs();
   state.isDemo = false;
   if (window.EDITH_DEMO) window.EDITH_DEMO.isActive = false;
   $("guest-screen")?.classList.add("hidden");
@@ -254,6 +290,7 @@ async function runGuestCalculator(ev) {
 }
 
 async function startDemoSession(pushHistory = true) {
+  clearBootAttrs();
   if (!window.EDITH_DEMO) {
     toast("Demo sandbox unavailable.");
     return;
@@ -278,6 +315,7 @@ async function startDemoSession(pushHistory = true) {
 }
 
 function exitDemoSession(targetPath = "/") {
+  clearBootAttrs();
   state.isDemo = false;
   if (window.EDITH_DEMO) window.EDITH_DEMO.isActive = false;
   state.user = null;
@@ -285,9 +323,13 @@ function exitDemoSession(targetPath = "/") {
     showGuestPage(true);
     return;
   }
-  const token = localStorage.getItem("edith_token") || sessionStorage.getItem("edith_token");
-  const user = localStorage.getItem("edith_user") || sessionStorage.getItem("edith_user");
-  if (token && user && targetPath === "/") {
+  try {
+    localStorage.removeItem("edith_token");
+    localStorage.removeItem("edith_user");
+  } catch {}
+  const token = sessionStorage.getItem("edith_token");
+  const user = sessionStorage.getItem("edith_user");
+  if (token && user && !isJwtExpired(token) && targetPath === "/") {
     window.history.pushState({}, "", "/");
     try {
       loginSuccess({ access_token: token, user: JSON.parse(user) });
@@ -481,22 +523,22 @@ function renderFund() {
             ? '<span class="badge-pending">Rejected</span>'
             : '<span class="badge-pending">Pending</span>';
 
-      // Admin fast 1-click verify/revert/WhatsApp or member submit action
+      // Admin fast 1-click verify/revert/WhatsApp or member submit action (delegated data-action, no inline JS)
       let actionBtn = "";
       const isOwner = !c.user_id || c.user_id === state.user?.id;
       const displayName = c.member_name || c.user_name || "Member";
       if (isAdmin && !isPaid) {
         actionBtn = `
           <div style="display:flex;gap:4px;">
-            <button class="secondary-btn btn-sm" onclick="openWhatsAppFundReminder('${c.user_id || ''}', '${escapeHtml(displayName)}', ${c.month_index}, ${c.amount_due || 2000})" title="Free WhatsApp Reminder">WA</button>
-            <button class="secondary-btn btn-sm" onclick="directVerifyContribution('${c.id}')">✓ Mark Paid</button>
+            <button type="button" class="secondary-btn btn-sm" data-action="wa-fund" data-uid="${escapeHtml(c.user_id || '')}" data-name="${escapeHtml(displayName)}" data-month="${Number(c.month_index || 1)}" data-amount="${Number(c.amount_due || 2000)}" title="Free WhatsApp Reminder">WA</button>
+            <button type="button" class="secondary-btn btn-sm" data-action="verify-contrib" data-id="${escapeHtml(c.id)}">✓ Mark Paid</button>
           </div>
         `;
       } else if (isAdmin && isPaid) {
-        actionBtn = `<button class="secondary-btn btn-sm" onclick="revertContribution('${c.id}')" title="Undo mistakenly recorded payment">↺ Revert</button>`;
+        actionBtn = `<button type="button" class="secondary-btn btn-sm" data-action="revert-contrib" data-id="${escapeHtml(c.id)}" title="Undo mistakenly recorded payment">↺ Revert</button>`;
       } else if (!isPaid && !isSubmitted && isOwner) {
         const label = isRejected ? "Resubmit UTR" : "Submit UTR";
-        actionBtn = `<button class="secondary-btn btn-sm" onclick="openFundSubmitModal('${c.id}', ${c.month_index}, ${c.amount_due})">${label}</button>`;
+        actionBtn = `<button type="button" class="secondary-btn btn-sm" data-action="open-submit" data-id="${escapeHtml(c.id)}" data-month="${Number(c.month_index || 1)}" data-amount="${Number(c.amount_due || 2000)}">${label}</button>`;
       }
 
       const memberName = (state.showAllMembersSchedule && c.member_name)
@@ -550,7 +592,7 @@ function renderFund() {
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
             <span class="${cls}" style="${isReversed ? 'text-decoration:line-through;' : ''}">${sign}${money(tx.amount)}</span>
-            ${canRevertDisb ? `<button class="secondary-btn btn-sm" onclick="revertDisbursement('${tx.id}')">↺ Revert</button>` : ''}
+            ${canRevertDisb ? `<button type="button" class="secondary-btn btn-sm" data-action="revert-disb" data-id="${escapeHtml(tx.id)}">↺ Revert</button>` : ''}
           </div>
         </div>
       `;
@@ -748,20 +790,21 @@ function renderExpenses(balData = state._lastBalancesData || {}) {
       };
       const icon = categoryIcons[e.category] || "○";
       const canReverse = !isReversed && (e.created_by === myId || isAdmin);
-      const hasReceiptOrItems = Boolean(e.receipt_image || (e.receipt_items && e.receipt_items.length));
+      const safeImg = safeImageUrl(e.receipt_image);
+      const hasReceiptOrItems = Boolean(safeImg || (e.receipt_items && e.receipt_items.length));
       return `
         <div class="expense-row-item" style="${isReversed ? 'opacity:0.55;' : ''}">
           <div class="expense-icon-badge">${icon}</div>
           <div class="expense-main-info">
             <b style="${isReversed ? 'text-decoration:line-through;' : ''}">${escapeHtml(e.title)}</b>
-            <small>Paid by ${escapeHtml(payerName)} · ${e.expense_date ? e.expense_date.slice(0, 10) : ''} · ${escapeHtml(e.category || 'Expense')}${e.split_type === 'itemized' ? ' · Itemized' : ''}${isReversed ? ' · Reversed' : ''}</small>
+            <small>Paid by ${escapeHtml(payerName)} · ${e.expense_date ? escapeHtml(String(e.expense_date).slice(0, 10)) : ''} · ${escapeHtml(e.category || 'Expense')}${e.split_type === 'itemized' ? ' · Itemized' : ''}${isReversed ? ' · Reversed' : ''}</small>
           </div>
-          ${e.receipt_image ? `<button type="button" class="expense-receipt-thumb-btn" onclick="viewExpenseReceipt('${e.id}')" title="View bill photo"><img src="${e.receipt_image}" alt="Receipt" class="expense-receipt-thumb"></button>` : ''}
+          ${safeImg ? `<button type="button" class="expense-receipt-thumb-btn" data-action="view-receipt" data-id="${escapeHtml(e.id)}" title="View bill photo"><img src="${escapeHtml(safeImg)}" alt="Receipt" class="expense-receipt-thumb"></button>` : ''}
           <div class="expense-amount-side">
             <strong>${money(e.amount)}</strong>
             <div style="display:flex;gap:4px;justify-content:flex-end;margin-top:4px;">
-              ${hasReceiptOrItems ? `<button class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" onclick="viewExpenseReceipt('${e.id}')">Bill</button>` : ''}
-              ${canReverse ? `<button class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" onclick="reverseExpense('${e.id}')">Reverse</button>` : ''}
+              ${hasReceiptOrItems ? `<button type="button" class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" data-action="view-receipt" data-id="${escapeHtml(e.id)}">Bill</button>` : ''}
+              ${canReverse ? `<button type="button" class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" data-action="reverse-exp" data-id="${escapeHtml(e.id)}">Reverse</button>` : ''}
             </div>
           </div>
         </div>
@@ -807,8 +850,8 @@ function renderExpenses(balData = state._lastBalancesData || {}) {
           <span><b>${escapeHtml(fromName)}</b> pays <b>${escapeHtml(toName)}</b></span>
           <div style="display:flex;align-items:center;gap:6px;">
             <strong class="negative-text">${money(s.amount)}</strong>
-            <button class="secondary-btn btn-sm" onclick="openWhatsAppDebtReminder('${s.from_user_id}', '${escapeHtml(fromName)}', '${escapeHtml(toName)}', ${s.amount})" title="Free WhatsApp Reminder">WA</button>
-            <button class="settle-btn" onclick="openSettleModal('${s.from_user_id}', '${s.to_user_id}', ${s.amount}, '${escapeHtml(fromName)}', '${escapeHtml(toName)}')">Settle</button>
+            <button type="button" class="secondary-btn btn-sm" data-action="wa-debt" data-from-id="${escapeHtml(s.from_user_id)}" data-from-name="${escapeHtml(fromName)}" data-to-name="${escapeHtml(toName)}" data-amount="${Number(s.amount || 0)}" title="Free WhatsApp Reminder">WA</button>
+            <button type="button" class="settle-btn" data-action="open-settle" data-from-id="${escapeHtml(s.from_user_id)}" data-to-id="${escapeHtml(s.to_user_id)}" data-amount="${Number(s.amount || 0)}" data-from-name="${escapeHtml(fromName)}" data-to-name="${escapeHtml(toName)}">Settle</button>
           </div>
         </div>
       `;
@@ -832,8 +875,8 @@ function renderExpenses(balData = state._lastBalancesData || {}) {
             <span><b>${escapeHtml(s.from_name)}</b> → <b>${escapeHtml(s.to_name)}</b> <small class="muted">(${statusTxt})</small></span>
             <div style="display:flex;align-items:center;gap:6px;">
               <strong style="${isReversed ? 'text-decoration:line-through;' : ''}">${money(s.amount)}</strong>
-              ${canConfirm ? `<button class="settle-btn" onclick="confirmSettlement('${s.id}')">Confirm</button>` : ''}
-              ${canRevert ? `<button class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" onclick="revertSettlement('${s.id}')">↺ Revert</button>` : ''}
+              ${canConfirm ? `<button type="button" class="settle-btn" data-action="confirm-settle" data-id="${escapeHtml(s.id)}">Confirm</button>` : ''}
+              ${canRevert ? `<button type="button" class="secondary-btn btn-sm" style="padding:2px 7px;min-height:22px;font-size:10px;" data-action="revert-settle" data-id="${escapeHtml(s.id)}">↺ Revert</button>` : ''}
             </div>
           </div>
         `;
@@ -886,8 +929,9 @@ window.viewExpenseReceipt = function(expenseId) {
   if (!e) return;
   $("receipt-view-title").textContent = `${e.title} (${money(e.amount)})`;
   const parts = [];
-  if (e.receipt_image) {
-    parts.push(`<img src="${e.receipt_image}" alt="Receipt photo" class="bill-thumb" style="max-height:360px;margin-bottom:12px;">`);
+  const safeReceipt = safeImageUrl(e.receipt_image);
+  if (safeReceipt) {
+    parts.push(`<img src="${escapeHtml(safeReceipt)}" alt="Receipt photo" class="bill-thumb" style="max-height:360px;margin-bottom:12px;">`);
   }
   if (e.receipt_items && e.receipt_items.length) {
     parts.push(`<span class="eyebrow-accent">WHO ATE WHAT BREAKDOWN</span>`);
@@ -994,15 +1038,19 @@ function addBillItemRow(item = {}) {
   row.innerHTML = `
     <div class="itemized-row-top">
       <input type="text" class="bill-item-name" placeholder="Dish / Item (e.g. Pasta)" value="${escapeHtml(item.name || '')}">
-      <input type="number" min="1" step="1" class="bill-item-price" placeholder="₹" value="${item.amount || ''}">
-      <button type="button" class="secondary-btn btn-sm" style="padding:0;justify-content:center;" onclick="this.closest('.itemized-row').remove(); recalculateItemizedBill();">×</button>
+      <input type="number" min="1" step="1" class="bill-item-price" placeholder="₹" value="${Number(item.amount) || ''}">
+      <button type="button" class="secondary-btn btn-sm bill-item-remove-btn" style="padding:0;justify-content:center;" aria-label="Remove item">×</button>
     </div>
     <div class="itemized-members-row">
       ${state.members.map(m => `
-        <button type="button" class="item-chip ${selectedConsumers.has(m.id) ? 'selected' : ''}" data-uid="${m.id}">${escapeHtml(m.name)}</button>
+        <button type="button" class="item-chip ${selectedConsumers.has(m.id) ? 'selected' : ''}" data-uid="${escapeHtml(m.id)}">${escapeHtml(m.name)}</button>
       `).join("")}
     </div>
   `;
+  row.querySelector(".bill-item-remove-btn")?.addEventListener("click", () => {
+    row.remove();
+    recalculateItemizedBill();
+  });
   row.querySelectorAll(".item-chip").forEach(btn => {
     btn.addEventListener("click", () => {
       btn.classList.toggle("selected");
@@ -1344,14 +1392,15 @@ function addStopInputRow(stop = {}) {
   div.innerHTML = `
     <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
       <b style="font-size:12px;">Stop Destination</b>
-      <button type="button" class="secondary-btn btn-sm" onclick="this.closest('.stop-edit-card').remove()">Remove</button>
+      <button type="button" class="secondary-btn btn-sm stop-remove-btn">Remove</button>
     </div>
     <input class="stop-name" placeholder="Destination name" value="${escapeHtml(stop.destination_name || stop.destination || '')}" required>
     <div class="form-row" style="margin-top:8px;">
-      <input type="date" class="stop-date" value="${stop.arrival_date || ''}">
+      <input type="date" class="stop-date" value="${escapeHtml(stop.arrival_date || '')}">
       <input type="number" class="stop-nights" min="0" placeholder="Nights" value="${Number.isNaN(parsedNights) ? 1 : parsedNights}">
     </div>
   `;
+  div.querySelector(".stop-remove-btn")?.addEventListener("click", () => div.remove());
   container.appendChild(div);
 }
 
@@ -1501,7 +1550,7 @@ function renderAiPlanOutput(plan) {
         <span class="eyebrow-accent">WHERE ELSE CAN WE GO FOR ${money(plan.target_budget)}?</span>
         <div class="ai-reco-list" style="margin-top:6px;">
           ${plan.recommendations.map(r => `
-            <button type="button" class="ai-reco-chip" onclick="selectAiReco('${escapeHtml(r.destination)}')">
+            <button type="button" class="ai-reco-chip" data-action="ai-reco" data-dest="${escapeHtml(r.destination)}">
               <b>${escapeHtml(r.destination)}</b> · ${money(r.estimated_total)} <small class="muted">(${escapeHtml(r.fit_label)})</small>
             </button>
           `).join("")}
@@ -1509,7 +1558,7 @@ function renderAiPlanOutput(plan) {
       </div>
     ` : ''}
 
-    ${isAdmin ? `<button type="button" class="primary-btn full" onclick="applyAiPlanToTrip()">✓ Apply Route &amp; Budget to Trip Itinerary</button>` : ''}
+    ${isAdmin ? `<button type="button" class="primary-btn full" data-action="ai-apply">✓ Apply Route &amp; Budget to Trip Itinerary</button>` : ''}
   `;
 }
 
@@ -1663,15 +1712,14 @@ function renderCrewPhoneRows() {
   box.innerHTML = (state.members || []).map(m => `
     <div class="crew-phone-row">
       <span class="crew-phone-name">${escapeHtml(m.name)}</span>
-      <input type="tel" id="crew-phone-${m.id}" placeholder="10-digit mobile" value="${escapeHtml((m.phone || '').replace('+91', ''))}">
-      <button type="button" class="secondary-btn btn-sm" onclick="saveCrewMemberPhone('${m.id}', '${escapeHtml(m.name)}')">Save</button>
+      <input type="tel" placeholder="10-digit mobile" value="${escapeHtml((m.phone || '').replace('+91', ''))}">
+      <button type="button" class="secondary-btn btn-sm" data-action="save-member-phone" data-uid="${escapeHtml(m.id)}" data-name="${escapeHtml(m.name)}">Save</button>
     </div>
   `).join("");
 }
 
-window.saveCrewMemberPhone = async function(userId, memberName) {
-  const inp = $(`crew-phone-${userId}`);
-  const phone = inp ? inp.value.trim() : "";
+window.saveCrewMemberPhone = async function(userId, memberName, inputEl = null) {
+  const phone = inputEl ? inputEl.value.trim() : "";
   if (!phone) {
     toast(`Enter a 10-digit mobile number for ${memberName}.`);
     return;
@@ -1686,7 +1734,9 @@ window.saveCrewMemberPhone = async function(userId, memberName) {
     if (state.user && state.user.id === userId) {
       state.user.phone = res.phone;
       $("pwd-phone").value = res.phone.replace("+91", "");
-      localStorage.setItem("edith_user", JSON.stringify(state.user));
+      try {
+        sessionStorage.setItem("edith_user", JSON.stringify(state.user));
+      } catch {}
     }
     toast(`${memberName}'s mobile saved (${res.phone}) for SMS automation!`);
   } catch (e) {
@@ -1707,8 +1757,9 @@ async function savePhoneNumber() {
     });
     if (state.user) {
       state.user.phone = res.phone;
-      localStorage.setItem("edith_user", JSON.stringify(state.user));
-      sessionStorage.setItem("edith_user", JSON.stringify(state.user));
+      try {
+        sessionStorage.setItem("edith_user", JSON.stringify(state.user));
+      } catch {}
     }
     toast("Mobile number saved for automated SMS!");
   } catch (e) {
@@ -1766,6 +1817,13 @@ async function submitChangePassword(ev) {
         new_password: newPwd,
       }),
     });
+
+    if (res.access_token) {
+      state.token = res.access_token;
+      try {
+        sessionStorage.setItem("edith_token", state.token);
+      } catch {}
+    }
 
     $("password-dialog").close();
     toast(res.message || "Password updated successfully!");
@@ -1826,8 +1884,11 @@ $("expense-receipt-input")?.addEventListener("change", async (ev) => {
     return;
   }
   try {
-    state.receiptImage = await compressBillImage(file);
-    $("bill-photo-preview").src = state.receiptImage;
+    const compressed = await compressBillImage(file);
+    const verifiedImg = safeImageUrl(compressed);
+    if (!verifiedImg) throw new Error("Unsupported image format.");
+    state.receiptImage = verifiedImg;
+    $("bill-photo-preview").src = verifiedImg;
     $("bill-photo-preview-wrap")?.classList.remove("hidden");
     $("scan-bill-btn")?.classList.remove("hidden");
     $("clear-bill-photo-btn")?.classList.remove("hidden");
@@ -1931,10 +1992,99 @@ $("pwd-toggle-visibility")?.addEventListener("change", (e) => {
 $("audit-btn")?.addEventListener("click", openAuditDialog);
 document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", () => $(b.dataset.close).close()));
 
+// Delegated safe action dispatcher (eliminates inline HTML onclick attributes for strict CSP)
+document.addEventListener("click", (ev) => {
+  const btn = ev.target?.closest?.("[data-action]");
+  if (!btn) return;
+  const act = btn.dataset.action;
+  if (act === "wa-fund") {
+    openWhatsAppFundReminder(btn.dataset.uid || "", btn.dataset.name || "Member", Number(btn.dataset.month || 1), Number(btn.dataset.amount || 2000));
+  } else if (act === "verify-contrib") {
+    directVerifyContribution(btn.dataset.id || "");
+  } else if (act === "revert-contrib") {
+    revertContribution(btn.dataset.id || "");
+  } else if (act === "open-submit") {
+    openFundSubmitModal(btn.dataset.id || "", Number(btn.dataset.month || 1), Number(btn.dataset.amount || 2000));
+  } else if (act === "revert-disb") {
+    revertDisbursement(btn.dataset.id || "");
+  } else if (act === "view-receipt") {
+    viewExpenseReceipt(btn.dataset.id || "");
+  } else if (act === "reverse-exp") {
+    reverseExpense(btn.dataset.id || "");
+  } else if (act === "wa-debt") {
+    openWhatsAppDebtReminder(btn.dataset.fromId || "", btn.dataset.fromName || "Member", btn.dataset.toName || "Member", Number(btn.dataset.amount || 0));
+  } else if (act === "open-settle") {
+    openSettleModal(btn.dataset.fromId || "", btn.dataset.toId || "", Number(btn.dataset.amount || 0), btn.dataset.fromName || "Member", btn.dataset.toName || "Member");
+  } else if (act === "confirm-settle") {
+    confirmSettlement(btn.dataset.id || "");
+  } else if (act === "revert-settle") {
+    revertSettlement(btn.dataset.id || "");
+  } else if (act === "ai-reco") {
+    selectAiReco(btn.dataset.dest || "");
+  } else if (act === "ai-apply") {
+    applyAiPlanToTrip();
+  } else if (act === "save-member-phone") {
+    const inp = btn.closest(".crew-phone-row")?.querySelector("input");
+    saveCrewMemberPhone(btn.dataset.uid || "", btn.dataset.name || "Member", inp || null);
+  }
+});
+
+// Apple-style GPU Scroll Reveal & Hero Parallax Choreography
+let _appleAnimState = { observer: null, scrollBound: false, ticking: false };
+
+function initAppleAnimations() {
+  const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const targets = document.querySelectorAll("#guest-screen .reveal-up");
+  if (reducedMotion || !("IntersectionObserver" in window)) {
+    targets.forEach(el => el.classList.add("is-visible"));
+    return;
+  }
+
+  if (!_appleAnimState.observer) {
+    _appleAnimState.observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          _appleAnimState.observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: "0px 0px -24px 0px" });
+  }
+
+  targets.forEach(el => {
+    if (el.classList.contains("is-visible")) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.top < window.innerHeight * 0.94 && rect.bottom > 0) {
+      requestAnimationFrame(() => el.classList.add("is-visible"));
+    } else {
+      _appleAnimState.observer.observe(el);
+    }
+  });
+
+  if (!_appleAnimState.scrollBound) {
+    _appleAnimState.scrollBound = true;
+    window.addEventListener("scroll", () => {
+      if (_appleAnimState.ticking) return;
+      _appleAnimState.ticking = true;
+      requestAnimationFrame(() => {
+        _appleAnimState.ticking = false;
+        const guest = $("guest-screen");
+        if (!guest || guest.classList.contains("hidden")) return;
+        const heroBg = guest.querySelector(".guest-hero-bg");
+        if (heroBg) {
+          const offset = Math.min(Math.max(window.scrollY || 0, 0), 480) * 0.22;
+          heroBg.style.setProperty("--hero-parallax-y", `${offset.toFixed(1)}px`);
+        }
+      });
+    }, { passive: true });
+  }
+}
+
 // Portfolio Guest Page & Demo Mode Navigation
 $("open-guest-btn")?.addEventListener("click", () => showGuestPage(true));
 $("open-demo-btn")?.addEventListener("click", () => startDemoSession(true));
 $("guest-login-btn")?.addEventListener("click", () => exitDemoSession("/"));
+document.querySelectorAll("[data-guest-login]").forEach(btn => btn.addEventListener("click", () => exitDemoSession("/")));
 $("guest-launch-demo-btn")?.addEventListener("click", () => startDemoSession(true));
 $("guest-hero-demo-btn")?.addEventListener("click", () => startDemoSession(true));
 $("guest-hero-calc-btn")?.addEventListener("click", () => $("guest-calc-section")?.scrollIntoView({ behavior: "smooth" }));
@@ -1971,8 +2121,18 @@ window.addEventListener("popstate", () => {
   else showLoginScreen(false);
 });
 
-// Initial route dispatch (/guest, /demo, or restored crew session on /)
+window.addEventListener("pageshow", (ev) => {
+  if (ev.persisted && !state.isDemo && window.location.pathname === "/" && !sessionStorage.getItem("edith_token")) {
+    logout();
+  }
+});
+
+// Initial route dispatch (/guest, /demo, or active-tab session restore on /)
 (async () => {
+  try {
+    localStorage.removeItem("edith_token");
+    localStorage.removeItem("edith_user");
+  } catch {}
   const path = window.location.pathname.toLowerCase();
   const mode = new URLSearchParams(window.location.search).get("mode");
   if (path === "/guest" || mode === "guest") {
@@ -1983,13 +2143,16 @@ window.addEventListener("popstate", () => {
     await startDemoSession(false);
     return;
   }
-  const token = localStorage.getItem("edith_token") || sessionStorage.getItem("edith_token");
-  const user = localStorage.getItem("edith_user") || sessionStorage.getItem("edith_user");
-  if (token && user) {
+  const token = sessionStorage.getItem("edith_token");
+  const user = sessionStorage.getItem("edith_user");
+  if (token && user && !isJwtExpired(token)) {
     try {
       loginSuccess({ access_token: token, user: JSON.parse(user) });
+      return;
     } catch {
       logout();
+      return;
     }
   }
+  showLoginScreen(false);
 })();

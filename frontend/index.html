@@ -8,7 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="description" content="Private travel fund, multi-stop itinerary, and shared expense splitter.">
   <title>EDITH — Trip Manager</title>
-  <link rel="stylesheet" href="/css/style.css?v=2.6">
+  <script src="/js/boot.js?v=2.7"></script>
+  <link rel="stylesheet" href="/css/style.css?v=2.7">
 </head>
 <body>
   <!-- AUTHENTICATION SCREEN -->
@@ -72,16 +73,16 @@
         <img src="/img/hero-himalayas.jpg" alt="Monochrome Himalayan mountain pass in Spiti Valley" class="guest-hero-bg">
         <div class="guest-hero-scrim" aria-hidden="true"></div>
         <div class="guest-hero-inner">
-          <span class="eyebrow-accent">FULL-STACK FINTECH &amp; TRAVEL APPLICATION</span>
-          <h1>Plan Together.<br>Split Fair. Zero Noise.</h1>
-          <p class="guest-lead">
+          <span class="eyebrow-accent hero-anim hero-anim-1">FULL-STACK FINTECH &amp; TRAVEL APPLICATION</span>
+          <h1 class="hero-anim hero-anim-2">Plan Together.<br>Split Fair. Zero Noise.</h1>
+          <p class="guest-lead hero-anim hero-anim-3">
             Built for a 4-member trip lifecycle: monthly pooled treasury with custody tracking, itemized restaurant OCR splitting, minimum cash-flow settlement, Indian budget estimation, and Android SIM SMS automation.
           </p>
-          <div class="guest-hero-actions">
+          <div class="guest-hero-actions hero-anim hero-anim-4">
             <button id="guest-hero-demo-btn" type="button" class="primary-btn guest-pill-btn">▶ Try Interactive Demo (Admin &amp; Member) →</button>
             <button id="guest-hero-calc-btn" type="button" class="secondary-btn guest-pill-btn">✦ Test AI Trip Calculator Below</button>
           </div>
-          <div class="guest-tech-pills">
+          <div class="guest-tech-pills hero-anim hero-anim-5">
             <span class="badge-tag">FastAPI ASGI (Multi-Worker)</span>
             <span class="badge-tag">Supabase PostgreSQL + SQLite WAL</span>
             <span class="badge-tag">Argon2id + 7-Day JWT RBAC</span>
@@ -93,7 +94,7 @@
       </section>
 
       <!-- APPLE-STYLE STUDIO HARDWARE SPOTLIGHT -->
-      <section id="guest-showcase-section" class="guest-spotlight">
+      <section id="guest-showcase-section" class="guest-spotlight reveal-up">
         <div class="guest-spotlight-media">
           <img src="/img/showcase-studio.jpg" alt="Obsidian monochrome mobile trip interface and travel compass">
           <div class="guest-media-fade" aria-hidden="true"></div>
@@ -106,19 +107,19 @@
             Switch live between Demo Admin and Demo Member views in your browser. Record monthly installments, scan itemized dinner bills, and settle crew balances with zero risk to production data.
           </p>
           <div class="guest-metric-strip">
-            <div class="guest-metric-cell">
+            <div class="guest-metric-cell reveal-up" data-delay="1">
               <strong>Dual Ledger</strong>
               <small class="muted">Pooled Savings ≠ Debts</small>
             </div>
-            <div class="guest-metric-cell">
+            <div class="guest-metric-cell reveal-up" data-delay="2">
               <strong>Argon2id + JWT</strong>
-              <small class="muted">7-Day Role-Guarded Auth</small>
+              <small class="muted">Role-Guarded Auth</small>
             </div>
-            <div class="guest-metric-cell">
+            <div class="guest-metric-cell reveal-up" data-delay="3">
               <strong>Zero-Cost SMS</strong>
               <small class="muted">TextBee SIM Gateway</small>
             </div>
-            <div class="guest-metric-cell">
+            <div class="guest-metric-cell reveal-up" data-delay="4">
               <strong>100% Isolated</strong>
               <small class="muted">Browser In-Memory VM</small>
             </div>
@@ -131,7 +132,7 @@
 
       <!-- ASYMMETRIC BENTO FEATURE SHOWCASE -->
       <section class="guest-bento" aria-label="Core engineering capabilities">
-        <article class="guest-bento-card guest-bento-wide">
+        <article class="guest-bento-card guest-bento-wide reveal-up">
           <div class="guest-bento-photo-wrap">
             <img src="/img/sample-receipt.jpg" alt="Monochrome overhead café paper receipt next to espresso cup and pen" class="guest-bento-photo">
             <span class="guest-photo-tag">VISION OCR · 720PX JPEG COMPRESSION</span>
@@ -150,7 +151,7 @@
           </div>
         </article>
 
-        <article class="guest-bento-card">
+        <article class="guest-bento-card reveal-up" data-delay="1">
           <span class="eyebrow-accent">02 · LEDGER SEPARATION</span>
           <h3>Dual-Ledger Financial Integrity</h3>
           <p class="muted">Strictly isolates pooled monthly savings inflows and shared vendor advances from out-of-pocket expenses so treasury totals never distort personal IOUs.</p>
@@ -161,7 +162,7 @@
           </div>
         </article>
 
-        <article class="guest-bento-card">
+        <article class="guest-bento-card reveal-up" data-delay="2">
           <span class="eyebrow-accent">03 · IMMUTABLE REVERSALS</span>
           <h3>Compensating Reversals &amp; Audit</h3>
           <p class="muted">Contributions, disbursements, expenses, and settlements undo cleanly through append-only compensating rows and timestamped role-guarded trails.</p>
@@ -172,7 +173,7 @@
           </div>
         </article>
 
-        <article class="guest-bento-card guest-bento-span2">
+        <article class="guest-bento-card guest-bento-span2 reveal-up">
           <div class="guest-bento-wide-copy" style="padding:0;">
             <span class="eyebrow-accent">04 · CLOUD CONCURRENCY &amp; STORAGE EFFICIENCY</span>
             <h3>Lock-Safe Multi-Worker Persistence</h3>
@@ -186,7 +187,7 @@
         </article>
       </section>
 
-      <section id="guest-calc-section" class="panel" style="margin-top:20px;">
+      <section id="guest-calc-section" class="panel reveal-up" style="margin-top:20px;">
         <div class="panel-header">
           <div>
             <span class="eyebrow-accent">LIVE PUBLIC SANDBOX · STATELESS BACKEND</span>
@@ -226,7 +227,7 @@
         <div id="guest-ai-output" class="ai-plan-output hidden"></div>
       </section>
 
-      <section id="guest-arch-section" class="panel">
+      <section id="guest-arch-section" class="panel reveal-up">
         <div class="panel-header">
           <div>
             <span class="eyebrow-accent">SYSTEM ARCHITECTURE</span>
@@ -234,19 +235,19 @@
           </div>
         </div>
         <div class="guest-arch-flow">
-          <div class="guest-arch-node">
+          <div class="guest-arch-node reveal-up" data-delay="1">
             <small class="eyebrow-accent">CLIENT LAYER</small>
             <b>Black &amp; Grey PWA</b>
             <small class="muted">Vanilla JS + compressed JPEG receipts + sandbox interceptor</small>
           </div>
           <div class="guest-arch-arrow">→</div>
-          <div class="guest-arch-node">
+          <div class="guest-arch-node reveal-up" data-delay="2">
             <small class="eyebrow-accent">API LAYER</small>
             <b>FastAPI + GZip</b>
             <small class="muted">JWT role guards, itemized splitter &amp; stateless <code>/demo</code> endpoints</small>
           </div>
           <div class="guest-arch-arrow">→</div>
-          <div class="guest-arch-node">
+          <div class="guest-arch-node reveal-up" data-delay="3">
             <small class="eyebrow-accent">PERSISTENCE &amp; ALERTS</small>
             <b>Postgres + TextBee</b>
             <small class="muted">Supabase Session Pooler + Gemini Vision + SIM SMS automation</small>
@@ -254,13 +255,13 @@
         </div>
       </section>
 
-      <section class="guest-cta-footer">
+      <section class="guest-cta-footer reveal-up">
         <span class="eyebrow-accent">INTERACTIVE WALKTHROUGH</span>
         <h2>Ready to test live settlements &amp; admin approvals?</h2>
         <p class="muted">Step inside the interactive sandbox as Demo Admin or Crew Member with full sample trip data.</p>
         <div class="guest-hero-actions" style="justify-content:center;">
           <button type="button" class="primary-btn guest-pill-btn" data-launch-demo>▶ Launch Interactive Demo →</button>
-          <button type="button" class="secondary-btn guest-pill-btn" onclick="document.getElementById('guest-login-btn')?.click()">Crew Sign In</button>
+          <button type="button" class="secondary-btn guest-pill-btn" data-guest-login>Crew Sign In</button>
         </div>
       </section>
     </main>
@@ -1148,7 +1149,7 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="/js/demo.js?v=2.6"></script>
-  <script src="/js/app.js?v=2.6"></script>
+  <script src="/js/demo.js?v=2.7"></script>
+  <script src="/js/app.js?v=2.7"></script>
 </body>
 </html>

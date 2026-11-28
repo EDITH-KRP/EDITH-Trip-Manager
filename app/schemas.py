@@ -1,5 +1,22 @@
 from datetime import date
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+import re
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator
+
+_SAFE_RASTER_DATA_URI_RE = re.compile(
+    r"^data:image/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$"
+)
+_SAFE_LOCAL_IMG_RE = re.compile(r"^/img/[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp|gif)$")
+
+
+def _validate_safe_image_uri(v: str | None) -> str | None:
+    if v is None:
+        return None
+    val = v.strip()
+    if not val:
+        return None
+    if _SAFE_RASTER_DATA_URI_RE.match(val) or _SAFE_LOCAL_IMG_RE.match(val):
+        return val
+    raise ValueError("Invalid image format; only base64 JPEG/PNG/WebP/GIF or verified /img assets are allowed")
 
 
 class LoginRequest(BaseModel):
@@ -95,10 +112,20 @@ class ExpenseCreate(BaseModel):
     expense_date: date
     notes: str = Field(default="", max_length=1000)
 
+    @field_validator("receipt_image")
+    @classmethod
+    def check_receipt_image(cls, v: str | None) -> str | None:
+        return _validate_safe_image_uri(v)
+
 
 class BillParseRequest(BaseModel):
     receipt_image: str | None = Field(default=None, max_length=600000)
     raw_text: str = Field(default="", max_length=5000)
+
+    @field_validator("receipt_image")
+    @classmethod
+    def check_parse_receipt_image(cls, v: str | None) -> str | None:
+        return _validate_safe_image_uri(v)
 
 
 class RevertReasonRequest(BaseModel):
@@ -146,8 +173,13 @@ class TripPlanUpdate(BaseModel):
 class ContributionSubmit(BaseModel):
     utr_reference: str = Field(min_length=6, max_length=24, description="12-digit Bank/UPI Reference number")
     payment_date: date
-    proof_url: str | None = None
+    proof_url: str | None = Field(default=None, max_length=350000)
     notes: str = Field(default="", max_length=500)
+
+    @field_validator("proof_url")
+    @classmethod
+    def check_proof_url(cls, v: str | None) -> str | None:
+        return _validate_safe_image_uri(v)
 
 
 class ContributionReject(BaseModel):

@@ -28,6 +28,8 @@ async def get_current_user(
     user = await db.users.find_one({"_id": str(user_id), "is_active": True})
     if not user:
         raise credentials_error
+    if int(payload.get("tv") or 0) != int(user.get("token_version") or 0):
+        raise credentials_error
     return user
 
 

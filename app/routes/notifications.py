@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, Request
+import hmac
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from app.config import settings
 from app.database import get_database
 from app.dependencies import require_admin
@@ -61,7 +62,10 @@ async def send_test_sms(payload: TestSmsRequest, admin=Depends(require_admin)):
 
 
 @router.get("/history")
-async def list_notification_history(limit: int = 50, admin=Depends(require_admin)):
+async def list_notification_history(
+    limit: int = Query(default=50, ge=1, le=200),
+    admin=Depends(require_admin),
+):
     """Admin view of recently dispatched SMS and app alerts."""
     db = get_database()
     cursor = db.notifications.find({}).sort("created_at", -1).limit(limit)
@@ -79,23 +83,35 @@ async def list_notification_history(limit: int = 50, admin=Depends(require_admin
 @router.post("/webhook")
 async def sms_gateway_webhook(request: Request):
     """
-    Receives delivery report callbacks from Indian SMS gateway (e.g. Fast2SMS / Msg91).
-    Updates status in the notifications collection.
+    Receives authenticated delivery report callbacks from SMS gateways.
+    Requires a configured WEBHOOK_SECRET verified via constant-time comparison.
     """
+    expected = (settings.webhook_secret or "").strip()
+    supplied = (request.headers.get("X-Webhook-Secret") or "").strip()
+    if not expected or not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=403, detail="Invalid or unconfigured webhook signature")
+
     db = get_database()
     try:
         body = await request.json()
     except Exception:
         body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid webhook payload")
 
-    provider_id = body.get("request_id") or body.get("message_id")
-    status = body.get("status", "DELIVRD").lower()
+    raw_id = body.get("request_id") or body.get("message_id")
+    provider_id = str(raw_id).strip()[:64] if raw_id else ""
+    raw_status = str(body.get("status") or "").strip().lower()[:32]
 
     if provider_id:
-        mapped_status = "delivered" if "deliv" in status else "failed"
+        mapped_status = "delivered" if "deliv" in raw_status else "failed"
+        sanitized_cb = {
+            "provider_id": provider_id,
+            "status": raw_status or mapped_status,
+        }
         await db.notifications.update_one(
             {"provider_message_id": provider_id},
-            {"$set": {"status": mapped_status, "provider_callback": body}},
+            {"$set": {"status": mapped_status, "gateway_response": sanitized_cb}},
         )
 
     return {"status": "received"}
