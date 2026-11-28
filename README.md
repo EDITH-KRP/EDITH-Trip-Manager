@@ -34,10 +34,8 @@ Powered by **FastAPI**, **Supabase PostgreSQL** (with zero-config SQLite local f
 ## 🚀 Quick Start (Local Windows)
 
 ### Option 1: One-Click Launcher
-Double-click **`run_all.bat`** in the project folder.
-- Automatically connects to your local database (or Supabase if configured in `.env`).
-- Automatically launches FastAPI on `http://127.0.0.1:8000`.
-- Automatically launches the web frontend and opens your browser at **`http://127.0.0.1:5500`**.
+Double-click **`start.bat`** in the project folder.
+- Automatically configures `.env` if missing and starts FastAPI (`app.server`) serving both API and UI on **`http://127.0.0.1:8000`**.
 
 ### Option 2: Manual Terminal
 ```bash
@@ -127,10 +125,10 @@ edith-trp/
 ├── DEPLOYMENT.md            # Cloud deployment guide
 ├── requirements.txt         # Production dependencies
 ├── Dockerfile               # Multi-stage production container
-├── docker-compose.yml       # Containerized stack
-├── run_all.bat              # One-click Windows runner
-├── start_backend.bat        # Backend runner
-└── start_frontend.bat       # Frontend runner
+├── docker-compose.yml       # Load-balanced container stack
+├── nginx.conf               # Least-connections reverse proxy
+├── render.yaml              # Render deployment blueprint
+└── start.bat                # One-click Windows runner
 ```
 
 ---

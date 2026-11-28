@@ -4,7 +4,7 @@ import json
 import uuid
 import logging
 import asyncio
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
@@ -798,6 +798,34 @@ class DatabaseManager:
 
     async def try_claim_slot(self, slot_name: str) -> bool:
         return await asyncio.to_thread(self._try_claim_slot_sync, slot_name)
+
+    def _prune_ephemeral_records_sync(self, slot_hours: int = 48, notif_days: int = 90) -> dict:
+        """
+        Reclaims database storage by deleting expired worker_slot lock rows (>48h)
+        and aged notification delivery logs (>90d) while preserving all financial records.
+        """
+        now = datetime.now(timezone.utc)
+        slot_cutoff = (now - timedelta(hours=slot_hours)).isoformat()
+        notif_cutoff = (now - timedelta(days=notif_days)).isoformat()
+        def _run():
+            with self.engine.begin() as conn:
+                r1 = conn.execute(
+                    text("DELETE FROM audit_logs WHERE action = 'worker_slot' AND timestamp < :cut"),
+                    {"cut": slot_cutoff},
+                )
+                r2 = conn.execute(
+                    text("DELETE FROM notifications WHERE created_at < :cut"),
+                    {"cut": notif_cutoff},
+                )
+                return {"pruned_slots": r1.rowcount or 0, "pruned_notifications": r2.rowcount or 0}
+        try:
+            return _run()
+        except (OperationalError, InterfaceError, DBAPIError):
+            self.engine.dispose()
+            return _run()
+
+    async def prune_ephemeral_records(self, slot_hours: int = 48, notif_days: int = 90) -> dict:
+        return await asyncio.to_thread(self._prune_ephemeral_records_sync, slot_hours, notif_days)
 
 
 _db_manager = DatabaseManager()

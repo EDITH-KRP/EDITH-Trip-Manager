@@ -751,6 +751,13 @@
         <span class="eyebrow-accent">ADMIN SMS ROSTER</span>
         <p class="tiny muted" style="margin-bottom:10px;">Add or update mobile numbers for all crew members so daily SMS alerts run automatically.</p>
         <div id="crew-phone-rows" class="crew-phone-list"></div>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--border);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="sms-gateway-status-text" class="tiny muted">Checking SMS gateway...</span>
+            <button id="send-test-sms-btn" type="button" class="secondary-btn btn-sm">Send Test SMS</button>
+          </div>
+          <span id="test-sms-result" class="tiny muted" style="display:block;margin-top:4px;"></span>
+        </div>
       </div>
 
       <!-- Password Change -->

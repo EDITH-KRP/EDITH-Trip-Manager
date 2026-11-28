@@ -2,10 +2,12 @@
 Clean & Prepare Production Database
 Resets all transactional tables (expenses, fund transactions, settlements, audit logs)
 so the application starts with a pristine slate for production, keeping the 4 crew
-members and the 12-month savings schedule intact.
+members and the 12-month savings schedule intact, and compacts SQLite storage.
 """
 
 import sys
+sys.dont_write_bytecode = True
+
 from pathlib import Path
 
 # Add project root to path
@@ -17,12 +19,14 @@ from app.security import hash_password
 
 DB_PATH = WORKSPACE_ROOT / "data" / "edith.db"
 
+
 def clean_database():
     print(f"Connecting to database: {DB_PATH}")
     if not DB_PATH.exists():
         print("Database file does not exist yet. It will be created on app startup.")
         return
 
+    before_bytes = DB_PATH.stat().st_size
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
 
@@ -70,9 +74,16 @@ def clean_database():
         print(f"  ✓ Verified password for {name} ({pwd})")
 
     conn.commit()
+    try:
+        cur.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        cur.execute("VACUUM")
+    except Exception:
+        pass
     conn.close()
+    after_bytes = DB_PATH.stat().st_size
+    print(f"  ✓ Compacted SQLite storage: {before_bytes:,} -> {after_bytes:,} bytes")
     print("\n✅ Production database cleaned successfully! Zero dummy data.")
+
 
 if __name__ == "__main__":
     clean_database()
-

@@ -64,6 +64,11 @@ class PhoneUpdateRequest(BaseModel):
     phone: str = Field(min_length=10, max_length=20)
 
 
+class TestSmsRequest(BaseModel):
+    phone: str = Field(min_length=10, max_length=20)
+    message: str = Field(default="EDITH Trip Manager: Test SMS connected via TextBee!", min_length=2, max_length=320)
+
+
 class ExpenseSplitInput(BaseModel):
     user_id: str
     share_amount: int | None = Field(default=None, ge=0)

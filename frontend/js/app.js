@@ -892,7 +892,7 @@ function compressBillImage(file) {
       const img = new Image();
       img.onerror = () => reject(new Error("Invalid image file."));
       img.onload = () => {
-        const maxDim = 960;
+        const maxDim = 720;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           const ratio = Math.min(maxDim / width, maxDim / height);
@@ -904,7 +904,7 @@ function compressBillImage(file) {
         canvas.height = height;
         const ctx = canvas.getContext("2d");
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", 0.72));
+        resolve(canvas.toDataURL("image/jpeg", 0.58));
       };
       img.src = reader.result;
     };
@@ -1411,9 +1411,64 @@ function openPasswordModal() {
   if (adminSection) {
     const isAdmin = state.user?.role === "admin";
     adminSection.classList.toggle("hidden", !isAdmin);
-    if (isAdmin) renderCrewPhoneRows();
+    if (isAdmin) {
+      renderCrewPhoneRows();
+      loadSmsGatewayStatus();
+    }
   }
   $("password-dialog").showModal();
+}
+
+async function loadSmsGatewayStatus() {
+  const statusEl = $("sms-gateway-status-text");
+  const resultEl = $("test-sms-result");
+  if (!statusEl) return;
+  statusEl.textContent = "Checking SMS gateway...";
+  if (resultEl) resultEl.textContent = "";
+  try {
+    const res = await api("/notifications/status");
+    if (!res.sms_enabled) {
+      statusEl.textContent = `Simulation Mode (${res.provider}) — set SMS_ENABLED=true in Render`;
+    } else if (res.gateway_ok) {
+      statusEl.textContent = `Live: ${res.provider.toUpperCase()} · ${res.gateway_note || "Connected"}`;
+    } else {
+      statusEl.textContent = `${res.provider.toUpperCase()}: ${res.gateway_note || "Check device/key"}`;
+    }
+    const last = (res.recent_logs || [])[0];
+    if (resultEl && last) {
+      resultEl.textContent = last.error_detail
+        ? `Last log (${last.status}): ${last.error_detail}`
+        : `Last log: ${last.template || "SMS"} to ${last.phone || "crew"} -> ${last.status}`;
+    }
+  } catch (e) {
+    statusEl.textContent = "Could not load SMS status.";
+  }
+}
+
+async function sendAdminTestSms() {
+  const resultEl = $("test-sms-result");
+  const phone = $("pwd-phone")?.value.trim() || state.user?.phone || "";
+  if (!phone || phone.replace(/\D/g, "").length < 10) {
+    if (resultEl) resultEl.textContent = "Save a valid 10-digit mobile number above first.";
+    toast("Enter your 10-digit mobile number above first.");
+    return;
+  }
+  const btn = $("send-test-sms-btn");
+  if (btn) btn.disabled = true;
+  if (resultEl) resultEl.textContent = "Sending test SMS...";
+  try {
+    const res = await api("/notifications/test", {
+      method: "POST",
+      body: JSON.stringify({ phone }),
+    });
+    if (resultEl) resultEl.textContent = res.message || "Test SMS complete.";
+    toast(res.message || "Test SMS complete.");
+  } catch (e) {
+    if (resultEl) resultEl.textContent = e.message;
+    toast(e.message || "Test SMS failed.");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function renderCrewPhoneRows() {
@@ -1677,6 +1732,7 @@ $("quick-action-password")?.addEventListener("click", openPasswordModal);
 $("sidebar-profile-card")?.addEventListener("click", openPasswordModal);
 $("password-form")?.addEventListener("submit", submitChangePassword);
 $("save-phone-btn")?.addEventListener("click", savePhoneNumber);
+$("send-test-sms-btn")?.addEventListener("click", sendAdminTestSms);
 $("send-sms-reminders-btn")?.addEventListener("click", triggerSmsReminders);
 $("pwd-toggle-visibility")?.addEventListener("change", (e) => {
   const t = e.target.checked ? "text" : "password";

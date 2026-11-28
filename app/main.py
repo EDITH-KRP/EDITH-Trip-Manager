@@ -15,7 +15,7 @@ from app.database import connect_to_db, close_db_connection, get_database, Objec
 from app.security import hash_password
 from app.routes import auth, admin, groups, expenses, kitty, notifications
 from app.routes.kitty import ensure_group_contributions
-from app.services.notifications import send_notification
+from app.services.notifications import send_bulk_notifications
 
 
 @asynccontextmanager
@@ -145,12 +145,15 @@ async def keep_alive_worker():
                 or os.getenv("APP_URL")
             )
             if app_url and await db.try_claim_slot(slot):
+                await db.prune_ephemeral_records()
                 target_url = f"{app_url.rstrip('/')}/health"
                 def _ping():
                     req = urllib.request.Request(target_url, headers={"User-Agent": "EDITH-KeepAlive/2.0"})
                     with urllib.request.urlopen(req, timeout=10):
                         pass
                 await asyncio.to_thread(_ping)
+            elif not app_url and await db.try_claim_slot(slot):
+                await db.prune_ephemeral_records()
         except asyncio.CancelledError:
             break
         except Exception:
@@ -193,6 +196,7 @@ async def automated_reminder_worker():
                 users_cursor = db.users.find({"_id": {"$in": user_ids}})
                 user_lookup = {str(u["_id"]): u async for u in users_cursor}
 
+                batch_items = []
                 for c in pending_rows:
                     user = user_lookup.get(c["user_id"])
                     if user and user.get("phone"):
@@ -203,19 +207,20 @@ async def automated_reminder_worker():
                             due_str = due_val[:10]
                         else:
                             due_str = "10th"
-                        await send_notification(
-                            db=db,
-                            recipient_user_id=c["user_id"],
-                            phone_number=user.get("phone"),
-                            template_name="EDT_REMINDER_01",
-                            variables={
+                        batch_items.append({
+                            "recipient_user_id": c["user_id"],
+                            "phone_number": user.get("phone"),
+                            "template_name": "EDT_REMINDER_01",
+                            "variables": {
                                 "member_name": user.get("name", "Member"),
                                 "amount": c.get("amount_due", 2000),
                                 "month_cycle": c.get("cycle_month", f"Month {month_index}"),
                                 "due_date": due_str,
                                 "custodian_vpa": grp.get("custody_holder_name", "Prajwal"),
                             },
-                        )
+                        })
+                if batch_items:
+                    await send_bulk_notifications(db, batch_items)
         except asyncio.CancelledError:
             break
         except Exception:

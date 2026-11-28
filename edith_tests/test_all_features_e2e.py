@@ -1,5 +1,6 @@
 import os
 import sys
+sys.dont_write_bytecode = True
 from pathlib import Path
 
 # Ensure app is importable
@@ -17,7 +18,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timedelta, timezone
 from app.main import app, lifespan, health
 from app.database import get_database, ObjectId, _sanitize_db_error
 from app.schemas import (
@@ -69,7 +70,7 @@ from app.routes.expenses import (
 )
 from app.routes.admin import admin_list_audit_logs
 from app.server import resolve_worker_count
-from app.services.notifications import send_notification, resolve_sms_provider, format_indian_e164
+from app.services.notifications import send_notification, send_bulk_notifications, resolve_sms_provider, format_indian_e164
 from app.config import settings as app_settings
 from fastapi import HTTPException
 
@@ -872,11 +873,24 @@ async def run_all_feature_tests():
         # =====================================================================
         runner.section("9. Safar AI Planner, Itemized Bill Photo Split, Reverts & Load Balancing")
 
-        # 1. Cluster Load Balancing & Slot Claim Coordination
+        # 1. Cluster Load Balancing, Slot Claim Coordination & Ephemeral DB Pruning
         slot_key = f"test_cluster_slot_{int(time.time())}"
         claim1 = await db.try_claim_slot(slot_key)
         claim2 = await db.try_claim_slot(slot_key)
         runner.check(claim1 is True and claim2 is False, "Cluster advisory slot claim executes once across replicas")
+
+        old_ts = datetime.now(timezone.utc) - timedelta(hours=72)
+        old_notif_ts = datetime.now(timezone.utc) - timedelta(days=120)
+        await db.audit_logs.insert_one({"action": "worker_slot", "resource_type": "system", "resource_id": "expired_slot", "timestamp": old_ts})
+        await db.notifications.insert_one({"recipient_user_id": pa_id, "channel": "sms", "message_text": "Expired test reminder", "status": "delivered", "created_at": old_notif_ts})
+        pre_audit_count = await db.audit_logs.count_documents({"action": {"$ne": "worker_slot"}})
+        pruned = await db.prune_ephemeral_records()
+        post_audit_count = await db.audit_logs.count_documents({"action": {"$ne": "worker_slot"}})
+        expired_left = await db.audit_logs.count_documents({"resource_id": "expired_slot"})
+        runner.check(
+            pruned["pruned_slots"] >= 1 and pruned["pruned_notifications"] >= 1 and expired_left == 0 and pre_audit_count == post_audit_count,
+            "Ephemeral DB storage pruning removes expired worker_slot/notification logs without touching financial audits",
+        )
 
         old_env_url = os.environ.get("SUPABASE_DB_URL", "")
         runner.check(resolve_worker_count() == 1, "SQLite mode safely uses 1 ASGI worker")
@@ -1022,9 +1036,11 @@ async def run_all_feature_tests():
             scrubbed,
         )
 
-        # 6. Free SMS Providers (TextBee Android SIM, SMS Gate & Telegram Bot Dispatch)
+        # 6. Free SMS Providers (TextBee Bulk API / send-bulk-sms, SMS Gate & Telegram Bot Dispatch)
         runner.check(format_indian_e164("98765-43210") == "+919876543210" and format_indian_e164("123") is None, "E.164 Indian mobile normalizer works cleanly")
+        import requests as req_lib
         captured_calls = []
+        orig_req = req_lib.request
         orig_urlopen = urllib.request.urlopen
 
         class _FakeResp:
@@ -1033,9 +1049,18 @@ async def run_all_feature_tests():
             def __enter__(self): return self
             def __exit__(self, *a): return False
 
-        def _mock_urlopen(req, timeout=8):
-            captured_calls.append({"url": req.full_url, "headers": dict(req.headers), "body": json.loads(req.data.decode())})
-            return _FakeResp('{"id": "mock_ok", "ok": true, "result": {"message_id": 99}}')
+        class _FakeRequestsResp:
+            def __init__(self, status_code, data_dict):
+                self.status_code = status_code
+                self._data = data_dict
+                self.text = json.dumps(data_dict)
+                self.reason = "OK" if status_code < 400 else "Error"
+            def json(self):
+                return self._data
+
+        def _mock_requests_req(method, url, json=None, headers=None, timeout=12, **kwargs):
+            captured_calls.append({"method": method, "url": url, "headers": dict(headers or {}), "body": json})
+            return _FakeRequestsResp(200, {"success": True, "id": "mock_ok", "data": {"smsBatchId": "batch_tb_99", "successCount": 1, "failureCount": 0}, "ok": True, "result": {"message_id": 99}})
 
         saved_cfg = (
             app_settings.sms_enabled,
@@ -1048,13 +1073,19 @@ async def run_all_feature_tests():
             app_settings.telegram_chat_id,
         )
         try:
-            urllib.request.urlopen = _mock_urlopen
+            req_lib.request = _mock_requests_req
             app_settings.sms_enabled = True
             app_settings.sms_provider = "auto"
             app_settings.textbee_api_key = "tb_free_key"
             app_settings.textbee_device_id = "dev_123"
             runner.check(resolve_sms_provider() == "textbee", "Auto-provider prioritizes free TextBee key")
             await send_notification(db, pa_id, "9876543210", "EDT_REMINDER_01", {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"})
+
+            # Test TextBee bulk reminders dispatch (2 members -> 1 send-bulk-sms API request)
+            await send_bulk_notifications(db, [
+                {"recipient_user_id": pa_id, "phone_number": "9876543210", "template_name": "EDT_REMINDER_01", "variables": {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"}},
+                {"recipient_user_id": s_id, "phone_number": "9876511111", "template_name": "EDT_REMINDER_01", "variables": {"member_name": "Srujan", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"}},
+            ])
 
             app_settings.textbee_api_key = ""
             app_settings.textbee_device_id = ""
@@ -1071,23 +1102,24 @@ async def run_all_feature_tests():
             await send_notification(db, pa_id, "9876543210", "EDT_REMINDER_01", {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"})
 
             runner.check(
-                len(captured_calls) == 3
-                and "textbee.dev" in captured_calls[0]["url"]
-                and captured_calls[0]["body"]["recipients"] == ["+919876543210"]
+                len(captured_calls) == 4
+                and captured_calls[0]["url"].endswith("/gateway/send-bulk-sms")
                 and captured_calls[0]["body"]["deviceId"] == "dev_123"
-                and "api.sms-gate.app" in captured_calls[1]["url"]
-                and captured_calls[1]["body"]["phoneNumbers"] == ["+919876543210"]
-                and "api.telegram.org" in captured_calls[2]["url"]
-                and captured_calls[2]["body"]["chat_id"] == "-100123",
-                "Verified exact HTTP payloads for free TextBee, SMS Gate, and Telegram dispatchers",
+                and captured_calls[0]["body"]["messages"][0]["recipients"] == ["+919876543210"]
+                and captured_calls[1]["url"].endswith("/gateway/send-bulk-sms")
+                and len(captured_calls[1]["body"]["messages"]) == 2
+                and "api.sms-gate.app" in captured_calls[2]["url"]
+                and captured_calls[2]["body"]["phoneNumbers"] == ["+919876543210"]
+                and "api.telegram.org" in captured_calls[3]["url"]
+                and captured_calls[3]["body"]["chat_id"] == "-100123",
+                "Verified exact HTTP payloads for TextBee send-bulk-sms (single & batch), SMS Gate, and Telegram dispatchers",
             )
 
             # Verify gateway HTTP errors surface cleanly inside error_detail
-            def _mock_http_error(req, timeout=10):
-                import io
-                raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b'{"message":"Invalid API key"}'))
+            def _mock_http_error(method, url, json=None, headers=None, timeout=12, **kwargs):
+                return _FakeRequestsResp(401, {"message": "Invalid API key"})
 
-            urllib.request.urlopen = _mock_http_error
+            req_lib.request = _mock_http_error
             app_settings.telegram_bot_token = ""
             app_settings.textbee_api_key = "bad_key"
             fail_doc = await send_notification(db, pa_id, "9876543210", "EDT_REMINDER_01", {"member_name": "Parichay", "amount": 2000, "month_cycle": "Dec-2026", "due_date": "10-Dec", "custodian_vpa": "Prajwal"})
@@ -1117,6 +1149,7 @@ async def run_all_feature_tests():
             finally:
                 app_settings.gemini_api_key = saved_gem
         finally:
+            req_lib.request = orig_req
             urllib.request.urlopen = orig_urlopen
             (
                 app_settings.sms_enabled,
@@ -1139,7 +1172,7 @@ async def run_all_feature_tests():
         s.bind(("127.0.0.1", 0))
         free_port = s.getsockname()[1]
 
-    sub_env = {**os.environ, "SUPABASE_DB_URL": "", "SMS_ENABLED": "false", "GEMINI_API_KEY": ""}
+    sub_env = {**os.environ, "SUPABASE_DB_URL": "", "SMS_ENABLED": "false", "GEMINI_API_KEY": "", "PYTHONDONTWRITEBYTECODE": "1"}
     base_url = f"http://127.0.0.1:{free_port}"
     local_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -1252,6 +1285,17 @@ async def run_all_feature_tests():
         runner.check("settlements" in set_resp and set_resp["count"] >= 1, "GET /settlements returns recorded settlements")
         _, _, aud_resp = http_req("/api/v1/admin/audit-logs?limit=10", "GET", token=tok)
         runner.check("audit_logs" in aud_resp and aud_resp["count"] >= 1, "GET /admin/audit-logs returns audit_logs array")
+
+        # 6b. Check Admin /notifications/status and /notifications/test (+ Member 403 RBAC)
+        st_ns, _, ns_resp = http_req("/api/v1/notifications/status", "GET", token=tok)
+        runner.check(st_ns == 200 and "provider" in ns_resp and "recent_logs" in ns_resp, "GET /notifications/status returns gateway status and recent logs")
+        st_nt, _, nt_resp = http_req("/api/v1/notifications/test", "POST", token=tok, body={"phone": "9876543210"})
+        runner.check(st_nt == 200 and nt_resp.get("simulated") is True, "POST /notifications/test works for Admin cleanly")
+        try:
+            http_req("/api/v1/notifications/test", "POST", token=parichay_login["access_token"], body={"phone": "9876543210"})
+            runner.check(False, "Regular member must not trigger Admin test SMS")
+        except urllib.error.HTTPError as e:
+            runner.check(e.code == 403, "POST /notifications/test blocked for regular member (403 Forbidden)")
 
         # Capture totals before full server restart
         _, _, pre_sum = http_req("/api/v1/groups/EDITH-TRIP-01/kitty/summary", "GET", token=tok)

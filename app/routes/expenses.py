@@ -6,7 +6,7 @@ from app.dependencies import get_current_user, require_admin
 from app.schemas import ExpenseCreate, SettlementCreate, BillParseRequest, RevertReasonRequest
 from app.services.ai_planner import compute_itemized_splits, parse_bill_photo_or_text
 from app.services.audit import record_audit_log
-from app.services.notifications import send_notification
+from app.services.notifications import send_notification, send_bulk_notifications
 
 router = APIRouter(prefix="/groups/{group_code}", tags=["Trip expenses"])
 
@@ -153,22 +153,24 @@ async def add_expense(group_code: str, payload: ExpenseCreate, user=Depends(get_
     payer_user = user_lookup.get(payload.paid_by_user_id)
     payer_name = payer_user.get("name", "Member") if payer_user else "Member"
 
+    batch_alerts = []
     for split in splits:
         if split["user_id"] != payload.paid_by_user_id and split["share_amount"] > 0:
             part_user = user_lookup.get(split["user_id"])
             if part_user and part_user.get("phone"):
-                await send_notification(
-                    db=db,
-                    recipient_user_id=split["user_id"],
-                    phone_number=part_user.get("phone"),
-                    template_name="EDT_EXPENSE_04",
-                    variables={
+                batch_alerts.append({
+                    "recipient_user_id": split["user_id"],
+                    "phone_number": part_user.get("phone"),
+                    "template_name": "EDT_EXPENSE_04",
+                    "variables": {
                         "payer_name": payer_name,
                         "amount": payload.amount,
                         "title": payload.title,
                         "share": split["share_amount"],
                     },
-                )
+                })
+    if batch_alerts:
+        await send_bulk_notifications(db, batch_alerts)
 
     return {"id": expense_id_str, "message": "Expense recorded", "expense": doc | {"id": expense_id_str}}
 

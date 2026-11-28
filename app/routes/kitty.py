@@ -12,7 +12,8 @@ from app.schemas import (
     RevertReasonRequest,
 )
 from app.services.audit import record_audit_log
-from app.services.notifications import send_notification
+from app.services.notifications import send_notification, send_bulk_notifications, resolve_sms_provider
+from app.config import settings
 
 router = APIRouter(prefix="/groups/{group_code}/kitty", tags=["Savings Kitty"])
 
@@ -959,10 +960,8 @@ async def trigger_contribution_reminders(
         u_cursor = db.users.find({"_id": {"$in": user_ids}})
         user_lookup = {str(u["_id"]): u async for u in u_cursor}
 
-    dispatched = 0
-    failed = 0
-    last_error = None
-    members_notified = []
+    batch_items = []
+    batch_names = []
     for c in pending_rows:
         member = user_lookup.get(c["user_id"])
         if member and member.get("phone"):
@@ -974,25 +973,27 @@ async def trigger_contribution_reminders(
             else:
                 due_str = "10th"
 
-            notif = await send_notification(
-                db=db,
-                recipient_user_id=c["user_id"],
-                phone_number=member.get("phone"),
-                template_name="EDT_REMINDER_01",
-                variables={
+            batch_items.append({
+                "recipient_user_id": c["user_id"],
+                "phone_number": member.get("phone"),
+                "template_name": "EDT_REMINDER_01",
+                "variables": {
                     "member_name": member.get("name", "Member"),
                     "amount": c.get("amount_due", 2000),
                     "month_cycle": c.get("cycle_month", f"Month {month_index}"),
                     "due_date": due_str,
                     "custodian_vpa": group.get("custody_holder_name", "Prajwal"),
                 },
-            )
-            if notif.get("status") == "failed":
-                failed += 1
-                last_error = notif.get("error_detail") or "Gateway error"
-            else:
-                dispatched += 1
-                members_notified.append(member.get("name", "Member"))
+            })
+            batch_names.append(member.get("name", "Member"))
+
+    notifs = await send_bulk_notifications(db, batch_items)
+    dispatched = sum(1 for n in notifs if n.get("status") != "failed")
+    failed = sum(1 for n in notifs if n.get("status") == "failed")
+    last_error = next((n.get("error_detail") for n in notifs if n.get("status") == "failed" and n.get("error_detail")), None)
+    members_notified = [nm for nm, n in zip(batch_names, notifs) if n.get("status") != "failed"]
+    provider = resolve_sms_provider()
+    simulated = not settings.sms_enabled or provider == "simulation"
 
     names_str = ", ".join(members_notified) if members_notified else "no members with phone numbers"
     if failed and not dispatched:
@@ -1001,13 +1002,17 @@ async def trigger_contribution_reminders(
         msg = f"Reminders dispatched to {dispatched} member(s) ({names_str}) for Month {month_index}; {failed} failed ({last_error})"
     elif dispatched == 0:
         msg = f"No pending members for Month {month_index} have mobile numbers saved yet — open Crew Phones first."
+    elif simulated:
+        msg = f"Simulated reminders dispatched to {dispatched} member(s) ({names_str}) for Month {month_index} — set SMS_ENABLED=true in Render for real SMS."
     else:
-        msg = f"Reminders dispatched to {dispatched} member(s) ({names_str}) for Month {month_index}"
+        msg = f"Reminders dispatched via {provider} to {dispatched} member(s) ({names_str}) for Month {month_index}"
 
     return {
         "message": msg,
         "count": dispatched,
         "dispatched": dispatched,
         "failed": failed,
+        "provider": provider,
+        "simulated": simulated,
         "month_index": month_index,
     }

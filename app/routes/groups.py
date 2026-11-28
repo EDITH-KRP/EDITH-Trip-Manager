@@ -8,7 +8,7 @@ from app.dependencies import get_current_user, require_admin
 from app.schemas import GroupCreate, TripPlanUpdate, AITripPlanRequest
 from app.services.ai_planner import generate_safar_trip_plan
 from app.services.audit import record_audit_log
-from app.services.notifications import send_notification
+from app.services.notifications import send_bulk_notifications
 from app.routes.kitty import ensure_group_contributions, get_kitty_balance_data, _format_date as _kitty_fmt_date, _format_iso as _kitty_fmt_iso
 
 router = APIRouter(prefix="/groups", tags=["Groups"])
@@ -353,15 +353,18 @@ async def update_trip_plan(
     other_ids = [m["user_id"] for m in member_rows if m["user_id"] != str(admin["_id"])]
     if other_ids:
         users_cursor = db.users.find({"_id": {"$in": other_ids}})
-        async for member_user in users_cursor:
-            if member_user.get("phone"):
-                await send_notification(
-                    db=db,
-                    recipient_user_id=str(member_user["_id"]),
-                    phone_number=member_user.get("phone"),
-                    template_name="EDT_ITINERARY_06",
-                    variables={"destination": dest_summary},
-                )
+        batch_alerts = [
+            {
+                "recipient_user_id": str(member_user["_id"]),
+                "phone_number": member_user.get("phone"),
+                "template_name": "EDT_ITINERARY_06",
+                "variables": {"destination": dest_summary},
+            }
+            async for member_user in users_cursor
+            if member_user.get("phone")
+        ]
+        if batch_alerts:
+            await send_bulk_notifications(db, batch_alerts)
 
     return serialize_group(updated)
 
