@@ -1210,10 +1210,23 @@ async def run_all_feature_tests():
 
     proc1 = start_uvicorn()
     try:
-        # 0. Verify HTML and JS static routes include no-store headers
-        with local_opener.open(f"{base_url}/", timeout=5) as root_resp:
-            root_cc = root_resp.headers.get("Cache-Control", "")
-            runner.check(root_resp.status == 200 and "no-store" in root_cc.lower(), "Root HTML / served with Cache-Control: no-store", root_cc)
+        # 0. Verify HTML routes (/, /guest, /demo) include no-store headers and portfolio isolation
+        for ui_route in ("/", "/guest", "/demo"):
+            with local_opener.open(f"{base_url}{ui_route}", timeout=5) as root_resp:
+                root_cc = root_resp.headers.get("Cache-Control", "")
+                html_body = root_resp.read().decode("utf-8", "ignore")
+                runner.check(root_resp.status == 200 and "no-store" in root_cc.lower() and "guest-screen" in html_body, f"Route {ui_route} served cleanly with Cache-Control: no-store", root_cc)
+
+        _, _, sc_resp = http_req("/api/v1/demo/showcase", "GET")
+        sc_dump = json.dumps(sc_resp)
+        runner.check(
+            sc_resp.get("isolated_sandbox") is True
+            and len(sc_resp.get("highlights", [])) == 4
+            and "Prajwal" not in sc_dump and "Parichay" not in sc_dump and "Srujan" not in sc_dump and "Nitish" not in sc_dump,
+            "GET /api/v1/demo/showcase returns portfolio highlights with zero crew PII",
+        )
+        st_dp, _, dp_resp = http_req("/api/v1/demo/plan-trip", "POST", body={"origin_city": "Bengaluru", "destination": "Goa", "days": 5, "travelers": 4, "total_budget": 60000})
+        runner.check(st_dp == 200 and dp_resp.get("engine") == "safar-india-planner" and len(dp_resp.get("stops", [])) >= 2, "POST /api/v1/demo/plan-trip calculates stateless trip cost for public visitors")
 
         # 1. Login via HTTP and verify Cache-Control: no-store
         st, hdrs, login_resp = http_req("/api/v1/auth/login", "POST", body={"email": "Prajwal", "password": os.getenv("ADMIN_PASSWORD", "Prajwal784")})

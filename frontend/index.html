@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="description" content="Private travel fund, multi-stop itinerary, and shared expense splitter.">
   <title>EDITH — Trip Manager</title>
-  <link rel="stylesheet" href="css/style.css?v=2.3">
+  <link rel="stylesheet" href="/css/style.css?v=2.5">
 </head>
 <body>
   <!-- AUTHENTICATION SCREEN -->
@@ -31,10 +31,147 @@
       
       <button class="primary-btn full" type="submit">Sign in <span>→</span></button>
       <p id="login-error" class="error-text" role="alert"></p>
+      <div class="login-portfolio-bar">
+        <span class="tiny muted" style="display:block;margin-bottom:8px;">Recruiter or visitor? Explore without an account:</span>
+        <div class="login-portfolio-actions">
+          <button id="open-guest-btn" type="button" class="secondary-btn btn-sm">◎ Guest Showcase</button>
+          <button id="open-demo-btn" type="button" class="secondary-btn btn-sm">▶ Live Demo</button>
+        </div>
+      </div>
       <div class="login-footer">
         <span class="tiny muted">Private space for Prajwal, Parichay, Srujan & Nitish</span>
       </div>
     </form>
+  </div>
+
+  <!-- PORTFOLIO GUEST SHOWCASE PAGE (/guest) -->
+  <div id="guest-screen" class="guest-wrap hidden">
+    <header class="guest-nav">
+      <div class="guest-nav-brand">
+        <div class="brand-badge mini">E</div>
+        <div>
+          <strong>EDITH TRIP MANAGER</strong>
+          <small class="muted" style="display:block;font-size:10px;">PORTFOLIO SHOWCASE &amp; SYSTEM ARCHITECTURE</small>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="guest-login-btn" type="button" class="secondary-btn btn-sm">Crew Sign In</button>
+        <button id="guest-launch-demo-btn" type="button" class="primary-btn btn-sm">▶ Launch Live Demo</button>
+      </div>
+    </header>
+
+    <main class="guest-main">
+      <section class="guest-hero">
+        <span class="eyebrow-accent">FULL-STACK FINTECH &amp; TRAVEL APPLICATION</span>
+        <h1>Private Group Travel Treasury, Expense Splitter &amp; Safar AI Planner</h1>
+        <p class="muted guest-lead">
+          Built to manage a 4-member trip lifecycle: monthly pooled savings tracking with custody audit, out-of-pocket dish-level bill splitting with client-compressed receipt storage, minimum cash-flow settlement calculation, Indian budget planning, and zero-cost Android SIM SMS automation.
+        </p>
+        <div class="guest-hero-actions">
+          <button id="guest-hero-demo-btn" type="button" class="primary-btn">▶ Try Interactive Demo (Admin &amp; Member) →</button>
+          <button id="guest-hero-calc-btn" type="button" class="secondary-btn">✦ Test AI Trip Calculator Below</button>
+        </div>
+        <div class="guest-tech-pills">
+          <span class="badge-tag">FastAPI ASGI (Multi-Worker)</span>
+          <span class="badge-tag">Supabase PostgreSQL + SQLite WAL</span>
+          <span class="badge-tag">Argon2id + 7-Day JWT RBAC</span>
+          <span class="badge-tag">Safar AI + Gemini Vision OCR</span>
+          <span class="badge-tag">TextBee Android SIM SMS API</span>
+          <span class="badge-tag">Isolated Browser Sandbox</span>
+        </div>
+      </section>
+
+      <section class="guest-grid">
+        <article class="panel" style="margin-bottom:0;">
+          <span class="eyebrow-accent">01 · LEDGER SEPARATION</span>
+          <h3>Dual-Ledger Financial Integrity</h3>
+          <p class="muted">Strictly separates pooled monthly savings inflows &amp; shared vendor advances from personal expense debts so group savings never distort member balances.</p>
+        </article>
+        <article class="panel" style="margin-bottom:0;">
+          <span class="eyebrow-accent">02 · ITEMIZED OCR + GRAPH</span>
+          <h3>Bill Photo &amp; Debt Minimization</h3>
+          <p class="muted">Compresses receipt photos to JPEG (720px) on the client, splits individual dishes &amp; GST proportionally, and computes minimum transfers across crew members.</p>
+        </article>
+        <article class="panel" style="margin-bottom:0;">
+          <span class="eyebrow-accent">03 · IMMUTABLE REVERSALS</span>
+          <h3>Compensating Reversals &amp; Audit</h3>
+          <p class="muted">Contributions, disbursements, expenses, and settlements reverse cleanly via append-only compensation records and role-guarded audit trails.</p>
+        </article>
+        <article class="panel" style="margin-bottom:0;">
+          <span class="eyebrow-accent">04 · CLOUD CONCURRENCY</span>
+          <h3>Lock-Safe Workers &amp; Storage Pruning</h3>
+          <p class="muted">Coordinates background cron tasks with PostgreSQL advisory locks (pg_advisory_xact_lock) and prunes expired keep-alive slots automatically.</p>
+        </article>
+      </section>
+
+      <section id="guest-calc-section" class="panel" style="margin-top:18px;">
+        <div class="panel-header">
+          <div>
+            <span class="eyebrow-accent">LIVE PUBLIC SANDBOX · STATELESS BACKEND</span>
+            <h3>Safar India AI Trip &amp; Budget Calculator</h3>
+            <p class="muted">Try the live FastAPI trip cost estimator right here with zero database writes or sign-in required.</p>
+          </div>
+          <span id="guest-runtime-badge" class="status-pill">Ready</span>
+        </div>
+
+        <form id="guest-ai-form">
+          <div class="guest-calc-inputs">
+            <label>Starting City
+              <input id="guest-ai-origin" value="Bengaluru" placeholder="e.g. Bengaluru, Delhi" required>
+            </label>
+            <label>Destination (blank = auto-suggest)
+              <input id="guest-ai-destination" placeholder="e.g. Goa, Manali, Ladakh">
+            </label>
+            <label>Total Budget (₹)
+              <input id="guest-ai-budget" type="number" min="5000" step="1000" value="60000" required>
+            </label>
+            <label>Days
+              <input id="guest-ai-days" type="number" min="2" max="21" value="5" required>
+            </label>
+            <label>Style
+              <select id="guest-ai-style">
+                <option value="budget">Budget</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="comfort">Comfort</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap;">
+            <button id="guest-ai-submit-btn" type="submit" class="primary-btn">✦ Estimate Trip Cost &amp; Route</button>
+            <span class="tiny muted">Powered by stateless FastAPI <code>/api/v1/demo/plan-trip</code> · Live crew DB remains isolated</span>
+          </div>
+        </form>
+        <div id="guest-ai-output" class="ai-plan-output hidden"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <span class="eyebrow-accent">SYSTEM ARCHITECTURE</span>
+            <h3>Zero-Leak Sandbox Guarantee</h3>
+          </div>
+        </div>
+        <div class="guest-arch-flow">
+          <div class="guest-arch-node">
+            <small class="eyebrow-accent">CLIENT LAYER</small>
+            <b>Black &amp; Grey PWA</b>
+            <small class="muted">Vanilla JS + compressed JPEG receipts + sandbox interceptor</small>
+          </div>
+          <div class="guest-arch-arrow">→</div>
+          <div class="guest-arch-node">
+            <small class="eyebrow-accent">API LAYER</small>
+            <b>FastAPI + GZip</b>
+            <small class="muted">JWT role guards, itemized splitter &amp; stateless <code>/demo</code> endpoints</small>
+          </div>
+          <div class="guest-arch-arrow">→</div>
+          <div class="guest-arch-node">
+            <small class="eyebrow-accent">PERSISTENCE &amp; ALERTS</small>
+            <b>Postgres + TextBee</b>
+            <small class="muted">Supabase Session Pooler + Gemini Vision + SIM SMS automation</small>
+          </div>
+        </div>
+      </section>
+    </main>
   </div>
 
   <!-- APPLICATION SHELL -->
@@ -101,6 +238,19 @@
           <button id="mobile-logout-btn" class="icon-btn mobile-only-btn" title="Sign out">↪</button>
         </div>
       </header>
+
+      <div id="demo-mode-banner" class="demo-banner hidden">
+        <div>
+          <span class="eyebrow-accent" style="margin-bottom:0;">PORTFOLIO INTERACTIVE DEMO</span>
+          <div id="demo-role-label" style="font-size:12px;color:#e5e5e5;">Viewing as Arjun (Demo Admin) · Changes stay in browser memory &amp; never touch live data.</div>
+        </div>
+        <div class="demo-banner-actions">
+          <button id="demo-switch-role-btn" type="button" class="secondary-btn btn-sm">Switch Role: Admin ↔ Member</button>
+          <button id="demo-reset-btn" type="button" class="secondary-btn btn-sm">↺ Reset Demo</button>
+          <button id="demo-to-guest-btn" type="button" class="secondary-btn btn-sm">Guest Page</button>
+          <button id="demo-exit-btn" type="button" class="primary-btn btn-sm">Exit Demo</button>
+        </div>
+      </div>
 
       <div id="db-mode-banner" class="hidden" style="background:#141414;border:1px solid #383838;border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px;color:#e5e5e5;display:flex;justify-content:space-between;align-items:center;gap:12px;">
         <span id="db-mode-text">⚠ Temporary storage mode active.</span>
@@ -871,6 +1021,7 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
-  <script src="js/app.js?v=2.4"></script>
+  <script src="/js/demo.js?v=2.5"></script>
+  <script src="/js/app.js?v=2.5"></script>
 </body>
 </html>

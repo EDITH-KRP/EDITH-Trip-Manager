@@ -1,6 +1,7 @@
 const API = (window.EDITH_API_BASE || (window.location.port === "5500" ? "http://127.0.0.1:8000/api/v1" : "/api/v1")).replace(/\/$/, "");
 
 const state = {
+  isDemo: false,
   token: null,
   user: null,
   groupCode: "EDITH-TRIP-01",
@@ -31,6 +32,9 @@ function headers() {
 }
 
 async function api(path, options = {}) {
+  if (state.isDemo && window.EDITH_DEMO?.isActive && !path.startsWith("/auth/login")) {
+    return await window.EDITH_DEMO.request(path, options, API);
+  }
   const res = await fetch(`${API}${path}`, {
     cache: "no-store",
     ...options,
@@ -80,31 +84,13 @@ function showView(name) {
   if (name === "trip") renderTrip();
 }
 
-function logout() {
-  sessionStorage.clear();
-  localStorage.removeItem("edith_token");
-  localStorage.removeItem("edith_user");
-  state.token = null;
-  state.user = null;
-  $("app-shell").classList.add("hidden");
-  $("login-screen").classList.remove("hidden");
-}
-
-function loginSuccess(data) {
-  state.token = data.access_token;
-  state.user = data.user;
-  localStorage.setItem("edith_token", state.token);
-  localStorage.setItem("edith_user", JSON.stringify(state.user));
-  sessionStorage.setItem("edith_token", state.token);
-  sessionStorage.setItem("edith_user", JSON.stringify(state.user));
-  
-  $("login-screen").classList.add("hidden");
-  $("app-shell").classList.remove("hidden");
+function applyRoleUiControls() {
   $("user-name").textContent = state.user.name;
-  $("user-role").textContent = state.user.role === "admin" ? "Administrator" : "Crew Member";
+  $("user-role").textContent = state.isDemo
+    ? (state.user.role === "admin" ? "Demo Admin" : "Demo Member")
+    : (state.user.role === "admin" ? "Administrator" : "Crew Member");
   $("user-avatar").textContent = initials(state.user.name);
 
-  // Show admin specific controls
   const isAdmin = state.user.role === "admin";
   $("admin-collect-btn")?.classList.toggle("hidden", !isAdmin);
   $("open-disbursement-modal")?.classList.toggle("hidden", !isAdmin);
@@ -113,8 +99,203 @@ function loginSuccess(data) {
   $("manage-phones-btn")?.classList.toggle("hidden", !isAdmin);
   $("audit-btn")?.classList.toggle("hidden", !isAdmin);
   $("edit-trip-btn")?.classList.toggle("hidden", !isAdmin);
+  $("demo-mode-banner")?.classList.toggle("hidden", !state.isDemo);
+  if (state.isDemo && $("demo-role-label")) {
+    $("demo-role-label").textContent = `Viewing as ${state.user.name} (${state.user.role === "admin" ? "Demo Admin" : "Demo Member"}) · Edits stay in browser memory & never affect live data.`;
+  }
+}
 
+function logout() {
+  if (state.isDemo) {
+    exitDemoSession("/");
+    return;
+  }
+  sessionStorage.clear();
+  localStorage.removeItem("edith_token");
+  localStorage.removeItem("edith_user");
+  state.token = null;
+  state.user = null;
+  $("guest-screen")?.classList.add("hidden");
+  $("app-shell").classList.add("hidden");
+  $("login-screen").classList.remove("hidden");
+  if (window.location.pathname !== "/") {
+    window.history.replaceState({}, "", "/");
+  }
+}
+
+function loginSuccess(data) {
+  state.isDemo = false;
+  if (window.EDITH_DEMO) window.EDITH_DEMO.isActive = false;
+  state.token = data.access_token;
+  state.user = data.user;
+  localStorage.setItem("edith_token", state.token);
+  localStorage.setItem("edith_user", JSON.stringify(state.user));
+  sessionStorage.setItem("edith_token", state.token);
+  sessionStorage.setItem("edith_user", JSON.stringify(state.user));
+
+  $("guest-screen")?.classList.add("hidden");
+  $("login-screen").classList.add("hidden");
+  $("app-shell").classList.remove("hidden");
+  applyRoleUiControls();
   loadApp();
+}
+
+function showGuestPage(pushHistory = true) {
+  state.isDemo = false;
+  if (window.EDITH_DEMO) window.EDITH_DEMO.isActive = false;
+  $("login-screen")?.classList.add("hidden");
+  $("app-shell")?.classList.add("hidden");
+  $("guest-screen")?.classList.remove("hidden");
+  if (pushHistory && window.location.pathname !== "/guest") {
+    window.history.pushState({}, "", "/guest");
+  }
+  loadGuestShowcase();
+}
+
+function showLoginScreen(pushHistory = true) {
+  state.isDemo = false;
+  if (window.EDITH_DEMO) window.EDITH_DEMO.isActive = false;
+  $("guest-screen")?.classList.add("hidden");
+  $("app-shell")?.classList.add("hidden");
+  $("login-screen")?.classList.remove("hidden");
+  if (pushHistory && window.location.pathname !== "/") {
+    window.history.pushState({}, "", "/");
+  }
+}
+
+async function loadGuestShowcase() {
+  const badge = $("guest-runtime-badge");
+  try {
+    const info = await fetch(`${API}/demo/showcase`, { cache: "no-store" }).then((r) => r.json());
+    if (badge && info.storage_engine) {
+      badge.textContent = `${info.storage_engine} · Isolated Demo`;
+    }
+  } catch {
+    if (badge) badge.textContent = "Portfolio Sandbox Ready";
+  }
+  const out = $("guest-ai-output");
+  if (out && out.classList.contains("hidden")) {
+    await runGuestCalculator();
+  }
+}
+
+async function runGuestCalculator(ev) {
+  if (ev) ev.preventDefault();
+  const out = $("guest-ai-output");
+  const btn = $("guest-ai-submit-btn");
+  if (!out) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Calculating Safar Route...";
+  }
+  try {
+    const res = await fetch(`${API}/demo/plan-trip`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        origin_city: $("guest-ai-origin")?.value.trim() || "Bengaluru",
+        destination: $("guest-ai-destination")?.value.trim() || "",
+        days: Number($("guest-ai-days")?.value || 5),
+        travelers: 4,
+        total_budget: Number($("guest-ai-budget")?.value || 60000),
+        style: $("guest-ai-style")?.value || "balanced",
+        season: "regular",
+        preferences: "portfolio showcase",
+      }),
+    });
+    const plan = await res.json();
+    if (!res.ok) throw new Error(plan.detail || "Could not estimate plan");
+    const bd = plan.breakdown || {};
+    out.classList.remove("hidden");
+    out.innerHTML = `
+      <div class="ai-verdict-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+          <div>
+            <span class="eyebrow-accent">${escapeHtml(plan.destination)} · ${escapeHtml(plan.recommended_mode)}</span>
+            <h3 style="font-size:16px;margin-top:2px;">${escapeHtml(plan.trip_title)}</h3>
+            <p class="muted" style="margin-top:4px;">${escapeHtml(plan.verdict)}</p>
+          </div>
+          <div style="text-align:right;white-space:nowrap;">
+            <small class="muted">EST. TOTAL (4 CREW)</small>
+            <strong style="display:block;font-size:18px;">${money(plan.estimated_total)}</strong>
+            <small class="muted">${money(plan.per_person_cost)} / person</small>
+          </div>
+        </div>
+      </div>
+      <div class="ai-breakdown-grid">
+        <div class="ai-breakdown-cell"><small>Return Travel</small><strong>${money(bd.return_travel)}</strong></div>
+        <div class="ai-breakdown-cell"><small>Local Transit</small><strong>${money(bd.local_transit)}</strong></div>
+        <div class="ai-breakdown-cell"><small>Stays</small><strong>${money(bd.accommodation)}</strong></div>
+        <div class="ai-breakdown-cell"><small>Food</small><strong>${money(bd.food_and_dining)}</strong></div>
+        <div class="ai-breakdown-cell"><small>Permits &amp; Entry</small><strong>${money(bd.activities_and_permits)}</strong></div>
+        <div class="ai-breakdown-cell"><small>Buffer (8%)</small><strong>${money(bd.emergency_buffer)}</strong></div>
+      </div>
+      <div class="disbursement-list">
+        ${(plan.stops || []).map((s, idx) => `
+          <div class="disb-card">
+            <div>
+              <b>Stop ${idx + 1}: ${escapeHtml(s.destination)}</b>
+              <small>${escapeHtml(s.transport || "")} · ${escapeHtml(s.accommodation || "")} · ${escapeHtml(s.notes || "")}</small>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  } catch (e) {
+    out.classList.remove("hidden");
+    out.innerHTML = `<p class="error-text">${escapeHtml(e.message)}</p>`;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "✦ Estimate Trip Cost & Route";
+    }
+  }
+}
+
+async function startDemoSession(pushHistory = true) {
+  if (!window.EDITH_DEMO) {
+    toast("Demo sandbox unavailable.");
+    return;
+  }
+  window.EDITH_DEMO.isActive = true;
+  state.isDemo = true;
+  state.token = null;
+  state.user = window.EDITH_DEMO.getUser();
+  state.groupCode = window.EDITH_DEMO.getGroupCode();
+  state.showAllMembersSchedule = false;
+
+  $("guest-screen")?.classList.add("hidden");
+  $("login-screen")?.classList.add("hidden");
+  $("app-shell")?.classList.remove("hidden");
+  if (pushHistory && window.location.pathname !== "/demo") {
+    window.history.pushState({}, "", "/demo");
+  }
+  applyRoleUiControls();
+  showView("overview");
+  await loadApp();
+  toast("Interactive Portfolio Demo active (changes stay in memory).");
+}
+
+function exitDemoSession(targetPath = "/") {
+  state.isDemo = false;
+  if (window.EDITH_DEMO) window.EDITH_DEMO.isActive = false;
+  state.user = null;
+  if (targetPath === "/guest") {
+    showGuestPage(true);
+    return;
+  }
+  const token = localStorage.getItem("edith_token") || sessionStorage.getItem("edith_token");
+  const user = localStorage.getItem("edith_user") || sessionStorage.getItem("edith_user");
+  if (token && user && targetPath === "/") {
+    window.history.pushState({}, "", "/");
+    try {
+      loginSuccess({ access_token: token, user: JSON.parse(user) });
+      return;
+    } catch {
+      // fall through to login screen
+    }
+  }
+  showLoginScreen(true);
 }
 
 function applyBootstrapPayload(data) {
@@ -1745,8 +1926,53 @@ $("pwd-toggle-visibility")?.addEventListener("change", (e) => {
 $("audit-btn")?.addEventListener("click", openAuditDialog);
 document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", () => $(b.dataset.close).close()));
 
-// Auto-restore session on page load (localStorage persists across refreshes and tabs)
+// Portfolio Guest Page & Demo Mode Navigation
+$("open-guest-btn")?.addEventListener("click", () => showGuestPage(true));
+$("open-demo-btn")?.addEventListener("click", () => startDemoSession(true));
+$("guest-login-btn")?.addEventListener("click", () => exitDemoSession("/"));
+$("guest-launch-demo-btn")?.addEventListener("click", () => startDemoSession(true));
+$("guest-hero-demo-btn")?.addEventListener("click", () => startDemoSession(true));
+$("guest-hero-calc-btn")?.addEventListener("click", () => $("guest-calc-section")?.scrollIntoView({ behavior: "smooth" }));
+$("guest-ai-form")?.addEventListener("submit", runGuestCalculator);
+
+$("demo-switch-role-btn")?.addEventListener("click", async () => {
+  if (!state.isDemo || !window.EDITH_DEMO) return;
+  state.user = window.EDITH_DEMO.toggleRole();
+  state.showAllMembersSchedule = false;
+  if ($("toggle-all-contributions-btn")) $("toggle-all-contributions-btn").textContent = "Show All 4 Members";
+  applyRoleUiControls();
+  await loadApp();
+  toast(`Switched to ${state.user.name} (${state.user.role === "admin" ? "Demo Admin" : "Demo Member"})`);
+});
+$("demo-reset-btn")?.addEventListener("click", async () => {
+  if (!state.isDemo || !window.EDITH_DEMO) return;
+  state.user = window.EDITH_DEMO.reset();
+  applyRoleUiControls();
+  await loadApp();
+  toast("Demo sandbox reset to initial sample trip.");
+});
+$("demo-to-guest-btn")?.addEventListener("click", () => exitDemoSession("/guest"));
+$("demo-exit-btn")?.addEventListener("click", () => exitDemoSession("/"));
+
+window.addEventListener("popstate", () => {
+  const path = window.location.pathname.toLowerCase();
+  if (path === "/guest") showGuestPage(false);
+  else if (path === "/demo") startDemoSession(false);
+  else showLoginScreen(false);
+});
+
+// Initial route dispatch (/guest, /demo, or restored crew session on /)
 (async () => {
+  const path = window.location.pathname.toLowerCase();
+  const mode = new URLSearchParams(window.location.search).get("mode");
+  if (path === "/guest" || mode === "guest") {
+    showGuestPage(false);
+    return;
+  }
+  if (path === "/demo" || mode === "demo") {
+    await startDemoSession(false);
+    return;
+  }
   const token = localStorage.getItem("edith_token") || sessionStorage.getItem("edith_token");
   const user = localStorage.getItem("edith_user") || sessionStorage.getItem("edith_user");
   if (token && user) {

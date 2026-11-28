@@ -126,7 +126,7 @@ class TableCollection:
     async def create_index(self, *args, **kwargs):
         return "index_ok"
 
-    def _clean_doc_out(self, row_dict: Dict) -> Dict:
+    def _clean_doc_out(self, row_dict: Dict) -> Optional[Dict]:
         if not row_dict:
             return None
         doc = dict(row_dict)
@@ -145,7 +145,7 @@ class TableCollection:
 
         return doc
 
-    def _build_where(self, query: Optional[Dict]) -> (str, Dict):
+    def _build_where(self, query: Optional[Dict]) -> tuple[str, Dict]:
         if not query:
             return "1=1", {}
 

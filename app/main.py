@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.database import connect_to_db, close_db_connection, get_database, ObjectId
 from app.security import hash_password
-from app.routes import auth, admin, groups, expenses, kitty, notifications
+from app.routes import auth, admin, groups, expenses, kitty, notifications, demo
 from app.routes.kitty import ensure_group_contributions
 from app.services.notifications import send_bulk_notifications
 
@@ -238,7 +238,7 @@ app = FastAPI(
 @app.middleware("http")
 async def no_cache_middleware(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith(("/api", "/js", "/css")) or request.url.path == "/":
+    if request.url.path.startswith(("/api", "/js", "/css")) or request.url.path in ("/", "/guest", "/demo"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
     return response
@@ -275,6 +275,7 @@ app.include_router(groups.router, prefix=settings.api_prefix)
 app.include_router(kitty.router, prefix=settings.api_prefix)
 app.include_router(expenses.router, prefix=settings.api_prefix)
 app.include_router(notifications.router, prefix=settings.api_prefix)
+app.include_router(demo.router, prefix=settings.api_prefix)
 
 # Serve static frontend files directly from FastAPI for single-service cloud deployments
 frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
@@ -287,6 +288,8 @@ if frontend_dir.exists():
         app.mount("/js", StaticFiles(directory=str(js_dir)), name="js")
 
     @app.get("/", include_in_schema=False)
+    @app.get("/guest", include_in_schema=False)
+    @app.get("/demo", include_in_schema=False)
     async def serve_index():
         return FileResponse(str(frontend_dir / "index.html"))
 
