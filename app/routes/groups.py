@@ -322,10 +322,16 @@ async def update_trip_plan(
             "transport": stop.transport,
             "accommodation": stop.accommodation,
         })
+    resolved_destination = (
+        payload.trip_destination.strip()
+        if payload.trip_destination and payload.trip_destination.strip()
+        else (", ".join(s["destination"] for s in stops[:2]) or payload.trip_title)
+    )
     await db.groups.update_one(
         {"_id": group["_id"]},
         {"$set": {
             "trip_title": payload.trip_title,
+            "trip_destination": resolved_destination,
             "trip_start_date": (
                 datetime.combine(payload.trip_start_date, datetime.min.time(), tzinfo=timezone.utc)
                 if payload.trip_start_date else None

@@ -163,6 +163,7 @@ class TripStop(BaseModel):
 
 class TripPlanUpdate(BaseModel):
     trip_title: str = Field(min_length=2, max_length=120)
+    trip_destination: str | None = Field(default=None, max_length=160)
     trip_start_date: date | None = None
     trip_end_date: date | None = None
     planned_trip_budget: int = Field(default=0, ge=0, le=100000000)

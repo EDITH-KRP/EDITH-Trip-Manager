@@ -593,13 +593,19 @@
     // Trip Plan
     if (path.endsWith("/trip-plan")) {
       requireAdminRole();
+      const nextStops = body.stops || [];
+      const nextDest = (body.trip_destination || "").trim()
+        || nextStops.slice(0, 2).map((s) => s.destination || s.destination_name).filter(Boolean).join(", ")
+        || body.trip_title
+        || store.group.trip_destination;
       Object.assign(store.group, {
         trip_title: body.trip_title || store.group.trip_title,
+        trip_destination: nextDest,
         trip_start_date: body.trip_start_date,
         trip_end_date: body.trip_end_date,
         planned_trip_budget: Number(body.planned_trip_budget || store.group.planned_trip_budget),
         trip_notes: body.notes || "",
-        trip_stops: body.stops || [],
+        trip_stops: nextStops,
       });
       addAudit("update_trip_plan", `Updated itinerary to ${store.group.trip_title}`);
       return store.group;

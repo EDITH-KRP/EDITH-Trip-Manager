@@ -1284,9 +1284,38 @@ async def run_all_feature_tests():
         st_b, hdrs_b, boot_http = http_req("/api/v1/groups/EDITH-TRIP-01/bootstrap", "GET", token=tok, extra_headers={"Accept-Encoding": "gzip"})
         runner.check(st_b == 200 and len(boot_http["members"]) == 4 and "gzip" in hdrs_b.get("Content-Encoding", hdrs_b.get("content-encoding", "")).lower(), "Live HTTP /bootstrap serves full workspace compressed via GZip")
 
-        # 2b. Live HTTP Safar AI Trip Planner & Itemized Bill Split with Photo
+        # 2b. Live HTTP Safar AI Trip Planner & Destination Sync Check
         _, _, ai_http = http_req("/api/v1/groups/EDITH-TRIP-01/ai/plan-trip", "POST", token=tok, body={"origin_city": "Mumbai", "destination": "Goa", "days": 4, "travelers": 4, "total_budget": 50000})
         runner.check(ai_http["destination"] and len(ai_http["stops"]) >= 2, "Live HTTP /ai/plan-trip generated Goa plan")
+        st_tp, _, tp_resp = http_req(
+            "/api/v1/groups/EDITH-TRIP-01/trip-plan",
+            "PATCH",
+            token=tok,
+            body={
+                "trip_title": ai_http["trip_title"],
+                "trip_start_date": ai_http["trip_start_date"],
+                "trip_end_date": ai_http["trip_end_date"],
+                "planned_trip_budget": ai_http["estimated_total"],
+                "notes": ai_http["notes"],
+                "stops": ai_http["stops"],
+            },
+        )
+        runner.check(st_tp == 200 and tp_resp.get("trip_destination") != "Manali & Spiti Valley" and "Goa" in (tp_resp.get("trip_destination") or ""), "PATCH /trip-plan automatically updates trip_destination to Goa")
+        # Restore default baseline trip plan for clean local fixture state
+        http_req(
+            "/api/v1/groups/EDITH-TRIP-01/trip-plan",
+            "PATCH",
+            token=tok,
+            body={
+                "trip_title": "EDITH Northern Expedition",
+                "trip_destination": "Manali & Spiti Valley",
+                "trip_start_date": "2027-04-15",
+                "trip_end_date": "2027-04-25",
+                "planned_trip_budget": 96000,
+                "notes": "Official 4-member road trip through Himachal & Ladakh.",
+                "stops": [],
+            },
+        )
 
         item_body = {
             "title": "Live HTTP Dinner Photo",

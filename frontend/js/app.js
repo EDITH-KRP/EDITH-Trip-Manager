@@ -427,8 +427,19 @@ function populateDropdowns() {
 
 function renderOverview() {
   const g = state.group || {};
-  $("overview-trip-title").textContent = g.trip_title || g.name || "EDITH Annual Trip";
-  $("overview-destination").textContent = g.trip_destination || "Manali & Spiti Valley";
+  const titleTxt = g.trip_title || g.name || "EDITH Annual Trip";
+  const stopNames = (g.trip_stops || []).map(s => s.destination_name || s.destination).filter(Boolean);
+  const stopSummary = stopNames.slice(0, 2).join(", ");
+  let destTxt = g.trip_destination || stopSummary || "Manali & Spiti Valley";
+  if (
+    destTxt === "Manali & Spiti Valley"
+    && !/manali|spiti/i.test(`${titleTxt} ${stopNames.join(" ")}`)
+    && (stopSummary || g.trip_title)
+  ) {
+    destTxt = stopSummary || g.trip_title;
+  }
+  $("overview-trip-title").textContent = titleTxt;
+  $("overview-destination").textContent = destTxt;
   
   if (g.trip_start_date && g.trip_end_date) {
     $("overview-dates").textContent = `${g.trip_start_date} to ${g.trip_end_date}`;
@@ -1423,10 +1434,13 @@ async function submitTripPlan(ev) {
   });
 
   try {
+    const tripTitle = $("trip-title-input").value.trim();
+    const derivedDest = stops.slice(0, 2).map(s => s.destination_name).filter(Boolean).join(", ") || tripTitle;
     await api(`/groups/${encodeURIComponent(state.groupCode)}/trip-plan`, {
       method: "PATCH",
       body: JSON.stringify({
-        trip_title: $("trip-title-input").value.trim(),
+        trip_title: tripTitle,
+        trip_destination: derivedDest,
         trip_start_date: $("trip-start").value || null,
         trip_end_date: $("trip-end").value || null,
         planned_trip_budget: Number($("trip-budget-input").value || 0),
@@ -1574,6 +1588,7 @@ window.applyAiPlanToTrip = async function() {
       method: "PATCH",
       body: JSON.stringify({
         trip_title: p.trip_title,
+        trip_destination: p.destination || p.trip_title,
         trip_start_date: p.trip_start_date,
         trip_end_date: p.trip_end_date,
         planned_trip_budget: p.estimated_total,
